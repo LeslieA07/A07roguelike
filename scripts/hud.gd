@@ -8,7 +8,7 @@ func _ready() -> void:
 
 
 class HudCanvas extends Control:
-    const HELP_TEXT := "A/D 移动  空格 跳  Shift 冲刺  J 普攻  K 重击/格挡  Q 换面  E 交互  R 重开"
+    const HELP_TEXT := "A/D 移动  空格 跳  Shift 冲刺  左键/J 普攻  右键/K 重击·格挡  Q 换面  E 交互  R 重开"
     const OFFERING_FLASH_TIME := 1.3
 
     var _font: SystemFont

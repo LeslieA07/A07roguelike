@@ -20,10 +20,19 @@ func _wait_physics(frames: int) -> void:
         await get_tree().physics_frame
 
 
+func _action_has_mouse_button(action: StringName, button: MouseButton) -> bool:
+    for event in InputMap.action_get_events(action):
+        if event is InputEventMouseButton and (event as InputEventMouseButton).button_index == button:
+            return true
+    return false
+
+
 func _run() -> void:
     # 输入映射
     for action in ["move_left", "move_right", "jump", "dash", "attack", "heavy", "switch_face", "interact", "restart"]:
         _check(InputMap.has_action(action) and not InputMap.action_get_events(action).is_empty(), "输入映射: " + action)
+    _check(_action_has_mouse_button("attack", MOUSE_BUTTON_LEFT), "输入映射: 鼠标左键普攻")
+    _check(_action_has_mouse_button("heavy", MOUSE_BUTTON_RIGHT), "输入映射: 鼠标右键重击/格挡")
 
     var scene: PackedScene = load("res://scenes/main.tscn")
     _check(scene != null, "主场景可加载")

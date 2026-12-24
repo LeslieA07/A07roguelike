@@ -11,3 +11,6 @@ build/
 # 系统文件
 .DS_Store
 Thumbs.db
+
+# 本地便携引擎（不纳入 git）
+.tools/
