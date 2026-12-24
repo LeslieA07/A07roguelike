@@ -27,12 +27,22 @@ func _action_has_mouse_button(action: StringName, button: MouseButton) -> bool:
     return false
 
 
+func _action_has_key(action: StringName, physical_keycode: int) -> bool:
+    for event in InputMap.action_get_events(action):
+        if event is InputEventKey and int((event as InputEventKey).physical_keycode) == physical_keycode:
+            return true
+    return false
+
+
 func _run() -> void:
-    # 输入映射
-    for action in ["move_left", "move_right", "jump", "dash", "attack", "heavy", "switch_face", "interact", "restart"]:
+    # ---------- 输入映射 ----------
+    for action in ["move_left", "move_right", "jump", "dash", "attack", "guard", "skill", "switch_face", "interact", "restart"]:
         _check(InputMap.has_action(action) and not InputMap.action_get_events(action).is_empty(), "输入映射: " + action)
+    _check(not InputMap.has_action("heavy"), "旧的 heavy 动作已移除")
     _check(_action_has_mouse_button("attack", MOUSE_BUTTON_LEFT), "输入映射: 鼠标左键普攻")
-    _check(_action_has_mouse_button("heavy", MOUSE_BUTTON_RIGHT), "输入映射: 鼠标右键重击/格挡")
+    _check(_action_has_mouse_button("guard", MOUSE_BUTTON_RIGHT), "输入映射: 鼠标右键格挡/弹刀")
+    _check(_action_has_key("skill", KEY_E), "输入映射: E 键技能")
+    _check(_action_has_key("interact", KEY_F), "输入映射: F 键交互")
 
     var scene: PackedScene = load("res://scenes/main.tscn")
     _check(scene != null, "主场景可加载")
@@ -52,74 +62,485 @@ func _run() -> void:
     _check(player.face == Player.Face.DEVOUT, "初始为顺面")
     _check(player.hp == Player.MAX_HP, "初始满血")
     _check(GameState.offering_total == 0, "本局祭品从 0 开始")
+    _check(GameState.offering_devout + GameState.offering_defiant == GameState.offering_total, "顺/逆祭品拆分之和等于总数")
     _check(Juice != null and Sfx != null, "手感与音效自动加载存在")
     var camera := get_viewport().get_camera_2d()
     _check(camera is GameCamera, "镜头已创建并生效")
     _check(Sfx.has_sound("hit") and Sfx.has_sound("parry") and Sfx.has_sound("offering"), "占位音效文件可加载")
+    var has_hud := false
+    for child in main.get_children():
+        if child is GrayboxHud:
+            has_hud = true
+    _check(has_hud, "灰盒 HUD 已挂载")
 
     var enemies: Array = get_tree().get_nodes_in_group("enemies")
-    _check(enemies.size() == 3, "场上有 3 个假人")
+    _check(enemies.size() == 4, "场上有 3 个近战假人和 1 个远程假人")
     for e in enemies:
         e.aggro_range = 0.0   # 让假人站着不动，便于做确定性断言
     var enemy: DummyEnemy = enemies[0]
+    var enemy2: DummyEnemy = enemies[2]
+    var caster: DummyEnemy = enemies[3]
+    _check(caster.ranged and not enemy.ranged, "第四个敌人是远程投掷假人")
 
-    # 顺面普攻：命中 +1，伤害 12
-    enemy.position = player.position + Vector2(20, 0)
-    player._light_attack()
-    _check(enemy.hp == 18, "顺面普攻命中（30 - 12 = 18）")
-    _check(GameState.offering_total == 1, "命中 +1 祭品")
-    _check(Engine.time_scale < 1.0 and Juice.is_hitstop_active(), "命中触发停顿")
-    _check(camera != null and camera.is_shaking(), "命中触发镜头震动")
-
-    # 换面内爆：+2 祭品，范围伤害 6，清空偏执
-    player._switch_face()
-    _check(player.face == Player.Face.DEFIANT, "换到逆面")
-    _check(enemy.hp == 12, "内爆命中（18 - 6 = 12）")
-    _check(GameState.offering_total == 4, "内爆 +2 与命中 +1（累计 4）")
-
-    # 逆面普攻击杀：伤害 8，命中 +1、击杀 +5
-    enemy.position = player.position + Vector2(20, 0)
-    player._light_attack()
-    _check(enemy.hp == 4, "逆面普攻命中（12 - 8 = 4）")
-    enemy.position = player.position + Vector2(20, 0)
-    player._light_attack()
-    _check(enemy.dead, "假人被击杀")
-    _check(GameState.offering_total == 11, "命中 +1 与击杀 +5（累计 11）")
+    # ---------- 顺面普攻：杖尖短程杖芒 ----------
+    enemy.hp = 30
+    enemy.position = player.position + Vector2(70, 0)
+    enemy.velocity = Vector2.ZERO
+    enemy._stagger_t = 0.0
+    player._start_light()
+    _check(player._attack_kind == "bolt", "顺面左键打出杖芒")
+    _check(player.state == Player.State.ATTACK, "顺面普攻进入攻击状态")
     await _wait_physics(1)
-    _check(not is_instance_valid(enemy), "假人已从场景移除")
+    var bolts := get_tree().get_nodes_in_group("projectiles")
+    _check(bolts.size() == 1 and bolts[0] is Projectile and (bolts[0] as Projectile).kind == Projectile.Kind.BOLT, "生成杖芒飞行物")
+    if bolts.size() == 1:
+        var bolt := bolts[0] as Projectile
+        _check(bolt.team == Projectile.Team.PLAYER and not bolt.pierce, "杖芒属于玩家且不穿透")
+        _check(bolt.life * absf(bolt.velocity.x) <= 130.0, "杖芒射程短（≤130 px）")
+    _check(GameState.offering_total == 0, "飞行物飞行途中尚未计祭品")
+    var bolt_hit := false
+    for i in 20:
+        await _wait_physics(1)
+        if enemy.hp < 30:
+            bolt_hit = true
+            break
+    _check(bolt_hit and enemy.hp == 20, "杖芒命中（30 - 10 = 20）")
+    _check(GameState.offering_total == 1, "命中 +1 祭品")
+    await _wait_physics(8)
+    _check(get_tree().get_nodes_in_group("projectiles").is_empty(), "非穿透杖芒命中后消失")
+    Juice.reset()
+    player._hit_feedback(0.2, 3.0)
+    _check(Engine.time_scale < 1.0 and Juice.is_hitstop_active(), "命中反馈触发停顿")
+    _check(camera != null and camera.is_shaking(), "命中反馈触发镜头震动")
+    Juice.reset()
 
-    # 偏执
+    # ---------- 偏执与换面内爆（保留旧规则） ----------
     player._obsession_timer = 0.0
     player._tick_obsession(2.6)
     _check(player.obsession_stacks == 1, "偏执叠 1 层")
     player._tick_obsession(2.6)
     _check(player.obsession_stacks == 2, "偏执叠 2 层")
     _check(player._scaled_damage(10.0) == 12, "偏执 2 层时伤害 10 → 12")
+    var burst_target: DummyEnemy = enemies[1]
+    burst_target.hp = 30
+    burst_target.position = player.position + Vector2(20, 0)
+    burst_target.velocity = Vector2.ZERO
+    burst_target._stagger_t = 0.0
+    var offering_before := GameState.offering_total
+    player._switch_face()
+    _check(player.face == Player.Face.DEFIANT, "换到逆面")
+    _check(player.obsession_stacks == 0, "换面清空偏执")
+    _check(burst_target.hp == 12, "内爆命中（30 - 18 = 12）")
+    _check(GameState.offering_total == offering_before + 4 + 1, "内爆 +4 祭品与命中 +1（累计 +5）")
+    _check(player._invuln > 0.0, "换面带短暂无敌")
 
-    # 换回顺面，清空偏执
+    # ---------- 逆面双刀：普攻 / 长按重斩 / 击杀 ----------
+    Juice.reset()
+    burst_target.position = Vector2(440.0, 210.0)
+    burst_target.velocity = Vector2.ZERO
+    burst_target._stagger_t = 0.0
+    enemy2.hp = 30
+    enemy2.position = player.position + Vector2(20, 0)
+    enemy2.velocity = Vector2.ZERO
+    enemy2._stagger_t = 0.0
+    enemy2._windup = -1.0
+    enemy2._strike_t = 0.0
+    enemy2._strike_done = true
+    enemy2.facing = -1
+    player._invuln = 0.0
+    player.state = Player.State.NORMAL
+    player._attack_cd = 0.0
+    player._heavy_cd = 0.0
+    player._clash_lock = 0.0
+    player._hold_armed = false
+    player.velocity = Vector2.ZERO
+    offering_before = GameState.offering_total
+    player._start_light()
+    _check(player._attack_kind == "blade", "逆面左键是双刀普攻")
+    await _wait_physics(2)
+    _check(enemy2.hp == 23, "逆面双刀普攻命中（30 - 7 = 23）")
+    _check(GameState.offering_total == offering_before + 1, "逆面命中 +1 祭品")
+
+    Juice.reset()
+    player._invuln = 0.0
+    player.state = Player.State.NORMAL
+    player._attack_kind = ""
+    player._attack_cd = 0.0
+    player._heavy_cd = 0.0
+    player._hold_armed = false
+    player.velocity = Vector2.ZERO
+    enemy2.position = player.position + Vector2(30, 0)
+    enemy2.velocity = Vector2.ZERO
+    enemy2._stagger_t = 0.0
+    enemy2.facing = -1
+    offering_before = GameState.offering_total
+    player._start_heavy()
+    _check(player._attack_kind == "dual_heavy", "逆面长按左键是双刃重斩")
+    await _wait_physics(5)
+    _check(enemy2.hp == 7, "双刃重斩命中（23 - 16 = 7）")
+    _check(GameState.offering_total == offering_before + 1, "重斩命中 +1 祭品")
+
+    Juice.reset()
+    player._invuln = 0.0
+    player.state = Player.State.NORMAL
+    player._attack_kind = ""
+    player._attack_cd = 0.0
+    player._heavy_cd = 0.0
+    player._clash_lock = 0.0
+    player._hold_armed = false
+    player.velocity = Vector2.ZERO
+    enemy2.position = player.position + Vector2(20, 0)
+    enemy2.velocity = Vector2.ZERO
+    enemy2._stagger_t = 0.0
+    enemy2._windup = -1.0
+    enemy2._strike_t = 0.0
+    enemy2._strike_done = true
+    enemy2.facing = -1
+    offering_before = GameState.offering_total
+    player._start_light()
+    await _wait_physics(2)
+    _check(not is_instance_valid(enemy2) or enemy2.dead, "双刀普攻击杀假人（7 - 7 = 0）")
+    _check(GameState.offering_total == offering_before + 1 + 5, "击杀 +1 命中与 +5 击杀祭品")
+    await _wait_physics(1)
+    _check(not is_instance_valid(enemy2), "假人已从场景移除")
+
+    # ---------- 换回顺面 ----------
+    Juice.reset()
+    for i in enemies.size():
+        var e = enemies[i]
+        if is_instance_valid(e):
+            e.position = Vector2(380.0 + i * 25.0, 210.0)
+            e.velocity = Vector2.ZERO
+    player._invuln = 0.0
+    player.state = Player.State.NORMAL
+    player._switch_cd = 0.0
     player._switch_face()
     _check(player.face == Player.Face.DEVOUT, "换回顺面")
     _check(player.obsession_stacks == 0, "换面清空偏执")
 
-    # 顺面按住 K 进入格挡，并在窗口内触发完美格挡
-    var target: DummyEnemy = enemies[1]
-    target.position = player.position + Vector2(20, 0)
-    target.velocity = Vector2.ZERO
-    target._stagger_t = 0.0
+    # ---------- 长按左键 = 重击（真实输入轮询） ----------
+    Juice.reset()
     player._invuln = 0.0
-    player._start_block()
-    _check(player.state == Player.State.BLOCK, "顺面可进入格挡状态")
+    player.state = Player.State.NORMAL
+    player._attack_kind = ""
+    player._attack_cd = 0.0
+    player._heavy_cd = 0.0
+    player._hold_armed = false
+    player._hold_time = 0.0
+    player._hold_consumed = false
+    Input.action_press("attack")
+    await _wait_physics(3)
+    _check(player.state == Player.State.ATTACK and player._attack_kind == "bolt", "按住左键起手先出普通杖芒")
+    await _wait_physics(24)
+    _check(player._heavy_cd > 0.0 and player._attack_kind == "axe", "长按左键接出挥斧重击")
+    Input.action_release("attack")
+    await _wait_physics(2)
+    _check(not player._hold_armed, "松开左键后清除长按蓄力")
 
-    var offering_before := GameState.offering_total
+    # ---------- 挥斧重击 ----------
+    Juice.reset()
+    player._invuln = 0.0
+    player.state = Player.State.NORMAL
+    player._attack_kind = ""
+    player._attack_cd = 0.0
+    player._heavy_cd = 0.0
+    player._hold_armed = false
+    player.velocity = Vector2.ZERO
+    enemy.hp = 30
+    enemy.position = player.position + Vector2(30, 0)
+    enemy.velocity = Vector2.ZERO
+    enemy._stagger_t = 0.0
+    enemy._windup = -1.0
+    enemy._strike_t = 0.0
+    enemy._strike_done = true
+    enemy.facing = -1
+    offering_before = GameState.offering_total
+    player._start_heavy()
+    _check(player._attack_kind == "axe", "顺面重击是挥斧")
+    await _wait_physics(10)
+    _check(enemy.hp == 10, "挥斧重击命中（30 - 20 = 10）")
+    _check(GameState.offering_total == offering_before + 1, "挥斧命中 +1 祭品")
+
+    # ---------- 顺面格挡（按住） ----------
+    Juice.reset()
+    player.hp = Player.MAX_HP
+    player._invuln = 0.0
+    player.state = Player.State.NORMAL
+    player._attack_kind = ""
+    player._attack_cd = 0.0
+    player._heavy_cd = 0.0
+    player.velocity = Vector2.ZERO
+    player.facing = 1
+    var guard_target: DummyEnemy = enemies[1]
+    guard_target.position = player.position + Vector2(20, 0)
+    guard_target.velocity = Vector2.ZERO
+    guard_target._stagger_t = 0.0
+    guard_target._windup = -1.0
+    guard_target._strike_t = 0.0
+    guard_target._strike_done = true
+    player._start_block()
+    _check(player.state == Player.State.BLOCK, "顺面右键/K 进入按住格挡")
+    offering_before = GameState.offering_total
     var hp_before := player.hp
-    player.take_damage(10, player.position + Vector2(20, 0))
+    player.take_damage(10, guard_target.global_position)
     _check(player.hp == hp_before, "完美格挡不掉血")
     _check(GameState.offering_total == offering_before + 4, "完美格挡 +4 祭品")
-    _check(target._stagger_t > 0.9, "完美格挡硬直敌人")
+    _check(guard_target._stagger_t > 0.9, "完美格挡硬直敌人")
+    player._invuln = 0.0
+    player._block_parry_timer = 0.0
+    hp_before = player.hp
+    player.take_damage(10, guard_target.global_position)
+    _check(player.hp == hp_before - 2, "普通格挡只受 20% 伤害（10 → 2）")
+    player._invuln = 0.0
+    player.hp = Player.MAX_HP
+    player.state = Player.State.BLOCK
+    player._block_parry_timer = 0.0
+    hp_before = player.hp
+    player.take_damage(10, player.global_position + Vector2(-30, 0))
+    _check(player.hp == hp_before - 10, "格挡不挡背后攻击")
+    player.state = Player.State.BLOCK
+    player._invuln = 0.0
     await _wait_physics(2)
-    _check(player.state != Player.State.BLOCK, "松开 K 退出格挡")
+    _check(player.state != Player.State.BLOCK, "松开格挡键退出格挡")
 
-    # 每满 100 祭品献祭：触发信号、眩晕全场敌人
+    # ---------- 逆面弹刀（按下瞬间，可弹近战与飞行物） ----------
+    Juice.reset()
+    for i in enemies.size():
+        var e2 = enemies[i]
+        if is_instance_valid(e2):
+            e2.position = Vector2(390.0 + i * 20.0, 210.0)
+            e2.velocity = Vector2.ZERO
+            e2._stagger_t = 0.0
+    player.hp = Player.MAX_HP
+    player._invuln = 0.0
+    player.state = Player.State.NORMAL
+    player._attack_kind = ""
+    player._switch_cd = 0.0
+    player._switch_face()
+    _check(player.face == Player.Face.DEFIANT, "换到逆面准备弹刀")
+    guard_target.position = player.position + Vector2(20, 0)
+    guard_target.velocity = Vector2.ZERO
+    guard_target._stagger_t = 0.0
+    guard_target._windup = -1.0
+    guard_target._strike_t = 0.0
+    guard_target._strike_done = true
+    player._invuln = 0.0
+    player.state = Player.State.NORMAL
+    player._start_parry()
+    _check(player.state == Player.State.PARRY, "逆面右键/K 按下进入弹刀")
+    offering_before = GameState.offering_total
+    hp_before = player.hp
+    player.take_damage(10, guard_target.global_position)
+    _check(player.hp == hp_before, "弹刀近战成功不掉血")
+    _check(GameState.offering_total == offering_before + 4, "弹刀成功 +4 祭品")
+    _check(guard_target._stagger_t > 0.9, "弹刀硬直敌人")
+
+    # 弹刀飞行物：反射并造成 12 伤害
+    Juice.reset()
+    player.hp = Player.MAX_HP
+    player._invuln = 0.0
+    player.state = Player.State.NORMAL
+    player._attack_kind = ""
+    player.velocity = Vector2.ZERO
+    player.facing = 1
+    enemy.hp = 30
+    enemy.position = player.position + Vector2(90, 0)
+    enemy.velocity = Vector2.ZERO
+    enemy._stagger_t = 0.0
+    enemy._windup = -1.0
+    enemy._strike_t = 0.0
+    enemy._strike_done = true
+    enemy.facing = -1
+    guard_target.position = Vector2(440.0, 210.0)
+    guard_target.velocity = Vector2.ZERO
+    player._start_parry()
+    var orb := Projectile.new()
+    orb.team = Projectile.Team.ENEMY
+    orb.kind = Projectile.Kind.ORB
+    orb.damage = 10.0
+    orb.velocity = Vector2(-160.0, 0.0)
+    orb.life = 2.0
+    orb.radius = 5.0
+    (main.get("_arena") as Node).add_child(orb)
+    orb.global_position = player.global_position + Vector2(34.0, -10.0)
+    offering_before = GameState.offering_total
+    await _wait_physics(12)
+    _check(is_instance_valid(orb) and orb.team == Projectile.Team.PLAYER and orb.kind == Projectile.Kind.REFLECT, "弹刀把飞行物反射回来")
+    _check(player.hp == Player.MAX_HP, "弹刀飞行物不掉血")
+    _check(GameState.offering_total == offering_before + 4, "弹刀飞行物 +4 祭品")
+    if is_instance_valid(orb):
+        _check(orb.velocity.x > 0.0 and orb.damage >= 12.0, "反射飞行物反向并造成 12 伤害")
+    await _wait_physics(45)
+    _check(enemy.hp == 18, "反射飞行物命中假人（30 - 12 = 18）")
+    _check(GameState.offering_total == offering_before + 4 + 1, "反射命中 +1 祭品")
+
+    # 弹刀按空：进入硬直，结束后恢复
+    Juice.reset()
+    player._invuln = 0.0
+    player.state = Player.State.NORMAL
+    player._attack_kind = ""
+    player._parry_timer = 0.0
+    player._start_parry()
+    _check(player.state == Player.State.PARRY, "再次进入弹刀窗口")
+    await _wait_physics(14)
+    _check(player.state == Player.State.HURT, "弹刀按空进入硬直")
+    await _wait_physics(24)
+    _check(player.state == Player.State.NORMAL, "硬直结束后恢复行动")
+
+    # ---------- 顺面技能：杖芒贯穿 ----------
+    Juice.reset()
+    for i in enemies.size():
+        var e3 = enemies[i]
+        if is_instance_valid(e3):
+            e3.position = Vector2(420.0 + i * 15.0, 210.0)
+            e3.velocity = Vector2.ZERO
+            e3._stagger_t = 0.0
+    player._invuln = 0.0
+    player.state = Player.State.NORMAL
+    player._attack_kind = ""
+    player._switch_cd = 0.0
+    player._switch_face()
+    _check(player.face == Player.Face.DEVOUT, "换回顺面准备技能")
+    enemy.hp = 30
+    guard_target.hp = 30
+    enemy.position = player.position + Vector2(55, 0)
+    guard_target.position = player.position + Vector2(105, 0)
+    for target in [enemy, guard_target]:
+        target.velocity = Vector2.ZERO
+        target._stagger_t = 0.0
+        target._windup = -1.0
+        target._strike_t = 0.0
+        target._strike_done = true
+        target.facing = -1
+    player._invuln = 0.0
+    player.state = Player.State.NORMAL
+    player._attack_kind = ""
+    player._attack_cd = 0.0
+    player._heavy_cd = 0.0
+    player._skill_cd = 0.0
+    player.velocity = Vector2.ZERO
+    offering_before = GameState.offering_total
+    player._start_skill()
+    _check(player._attack_kind == "beam" and player._skill_cd > 3.9, "顺面 E 技能：杖芒贯穿并进入 4 秒冷却")
+    await _wait_physics(30)
+    _check(enemy.hp == 12, "杖芒贯穿命中第一个假人（30 - 18 = 12）")
+    _check(guard_target.hp == 12, "杖芒贯穿穿透命中第二个假人（30 - 18 = 12）")
+    _check(enemy._stagger_t > 0.1 and guard_target._stagger_t > 0.1, "杖芒贯穿硬直敌人")
+    _check(GameState.offering_total == offering_before + 2, "贯穿命中两个目标 +2 祭品")
+    player.state = Player.State.NORMAL
+    player._attack_kind = ""
+    player._start_skill()
+    _check(player._skill_cd > 0.0 and player.state == Player.State.NORMAL, "技能冷却中无法再次释放")
+
+    # ---------- 逆面技能：旋刃 ----------
+    Juice.reset()
+    for i in enemies.size():
+        var e4 = enemies[i]
+        if is_instance_valid(e4):
+            e4.position = Vector2(420.0 + i * 15.0, 210.0)
+            e4.velocity = Vector2.ZERO
+            e4._stagger_t = 0.0
+    player._invuln = 0.0
+    player.state = Player.State.NORMAL
+    player._attack_kind = ""
+    player._switch_cd = 0.0
+    player._switch_face()
+    _check(player.face == Player.Face.DEFIANT, "换到逆面准备技能")
+    enemy.hp = 30
+    guard_target.hp = 30
+    enemy.position = player.position + Vector2(-30, 0)
+    guard_target.position = player.position + Vector2(40, 0)
+    for target2 in [enemy, guard_target]:
+        target2.velocity = Vector2.ZERO
+        target2._stagger_t = 0.0
+        target2._windup = -1.0
+        target2._strike_t = 0.0
+        target2._strike_done = true
+        target2.facing = -1
+    player._invuln = 0.0
+    player.state = Player.State.NORMAL
+    player._attack_kind = ""
+    player._attack_cd = 0.0
+    player._heavy_cd = 0.0
+    player._skill_cd = 0.0
+    player.velocity = Vector2.ZERO
+    offering_before = GameState.offering_total
+    player._start_skill()
+    _check(player._attack_kind == "spin" and player._invuln >= 0.19, "逆面 E 技能：旋刃（带短暂无敌）")
+    await _wait_physics(3)
+    _check(enemy.hp == 15 and guard_target.hp == 15, "旋刃命中前后两个假人（30 - 15 = 15）")
+    _check(GameState.offering_total == offering_before + 2, "旋刃命中两个目标 +2 祭品")
+
+    # ---------- 拼刀 ----------
+    Juice.reset()
+    enemy.position = Vector2(440.0, 210.0)
+    enemy.velocity = Vector2.ZERO
+    caster.position = Vector2(455.0, 210.0)
+    caster.velocity = Vector2.ZERO
+    player.hp = Player.MAX_HP
+    player._invuln = 0.0
+    player.state = Player.State.NORMAL
+    player._attack_kind = ""
+    player._attack_cd = 0.0
+    player._heavy_cd = 0.0
+    player._clash_lock = 0.0
+    player._hold_armed = false
+    player.facing = 1
+    player.velocity = Vector2.ZERO
+    guard_target.hp = 30
+    guard_target.position = player.position + Vector2(26, 0)
+    guard_target.velocity = Vector2.ZERO
+    guard_target._stagger_t = 0.0
+    guard_target._windup = -1.0
+    guard_target._windup_kind = "melee"
+    guard_target._strike_t = DummyEnemy.STRIKE_WINDOW
+    guard_target._strike_done = false
+    guard_target._attack_cd = 0.0
+    guard_target.facing = -1
+    offering_before = GameState.offering_total
+    player._start_light()
+    await _wait_physics(5)
+    _check(player.hp == Player.MAX_HP - Player.CLASH_SELF_DAMAGE, "拼刀主角掉 4 血")
+    _check(guard_target.hp == 26, "拼刀敌人掉 4 血（30 - 4 = 26）")
+    _check(player.state == Player.State.HURT, "拼刀后主角被弹开")
+    _check(guard_target._stagger_t > 0.1, "拼刀后敌人被弹开")
+    _check(GameState.offering_total == offering_before, "拼刀不给祭品")
+    _check(player.velocity.x < 0.0 and guard_target.velocity.x > 0.0, "拼刀双方反向弹开")
+
+    # ---------- 远程假人发射（可被弹刀的飞行物） ----------
+    Juice.reset()
+    player.state = Player.State.NORMAL
+    player._attack_kind = ""
+    player._invuln = 0.0
+    player.velocity = Vector2.ZERO
+    player.hp = Player.MAX_HP
+    guard_target.position = Vector2(440.0, 210.0)
+    guard_target.velocity = Vector2.ZERO
+    caster.hp = 30
+    caster.position = player.position + Vector2(150, 0)
+    caster.velocity = Vector2.ZERO
+    caster._attack_cd = 0.0
+    caster._windup = -1.0
+    caster._strike_t = 0.0
+    caster._strike_done = true
+    caster.facing = -1
+    caster.aggro_range = 230.0
+    await _wait_physics(2)
+    _check(caster._windup >= 0.0 and caster._windup_kind == "shot", "远程假人蓄力准备投掷")
+    await _wait_physics(36)
+    var enemy_orb_found := false
+    for node in get_tree().get_nodes_in_group("projectiles"):
+        if node is Projectile and (node as Projectile).team == Projectile.Team.ENEMY:
+            enemy_orb_found = true
+    _check(enemy_orb_found, "远程假人发射敌方飞行物")
+    for node in get_tree().get_nodes_in_group("projectiles"):
+        if node is Projectile and (node as Projectile).team == Projectile.Team.ENEMY:
+            node.queue_free()
+    caster.aggro_range = 0.0
+    caster._windup = -1.0
+    caster._windup_kind = "melee"
+
+    # ---------- 每满 100 祭品献祭 ----------
     var altar_events: Array[int] = []
     var record_altar_offering := func(total: int) -> void: altar_events.append(total)
     EventBus.altar_offering.connect(record_altar_offering)
@@ -129,10 +550,10 @@ func _run() -> void:
     EventBus.altar_offering.disconnect(record_altar_offering)
     _check(altar_events.size() == expected_altars and expected_altars >= 1, "祭品跨过整百触发献祭")
     _check(not altar_events.is_empty() and altar_events[-1] % 100 == 0, "献祭额度是整百")
-    _check(target._stagger_t > 1.0, "献祭眩晕近处敌人")
-    _check((enemies[2] as DummyEnemy)._stagger_t > 1.0, "献祭眩晕远处敌人")
+    _check((enemies[0] as DummyEnemy)._stagger_t > 1.0, "献祭眩晕近处敌人")
+    _check(caster._stagger_t > 1.0, "献祭眩晕远处敌人")
 
-    # 出口门判定
+    # ---------- 出口门判定 ----------
     var arena: GrayboxArena = main.get("_arena")
     _check(arena != null and arena.is_at_exit(440.0), "出口门在右侧可达")
     _check(arena != null and not arena.is_at_exit(100.0), "场地左侧不算出口")

@@ -1,6 +1,6 @@
 extends Node2D
 class_name GrayboxArena
-## 灰盒测试场：一块平地 + 三个假人 + 一扇出口门。
+## 灰盒测试场：一块平地 + 三个近战假人 + 一个投掷假人 + 一扇出口门。
 
 const DOOR_X := 436.0
 
@@ -15,10 +15,16 @@ func _ready() -> void:
     player = Player.new()
     player.position = Vector2(80, 210)
     add_child(player)
-    for x in [300.0, 360.0, 420.0]:
+    for x in [250.0, 302.0, 354.0]:
         var enemy := DummyEnemy.new()
         enemy.position = Vector2(float(x), 210.0)
         add_child(enemy)
+    # 远程投掷假人：发射可被逆面弹刀反射的飞行物
+    var caster := DummyEnemy.new()
+    caster.ranged = true
+    caster.speed = 38.0
+    caster.position = Vector2(414.0, 210.0)
+    add_child(caster)
     queue_redraw()
 
 
