@@ -33,12 +33,17 @@ func reset_run() -> void:
 func add_incense(face: int, amount: int) -> void:
     if amount <= 0:
         return
+    var offerings_before := floori(incense_total / 100.0)
     incense_total += amount
     if face == FACE_DEVOUT:
         incense_devout += amount
     else:
         incense_defiant += amount
     EventBus.incense_changed.emit(incense_total, incense_devout, incense_defiant)
+    # 每满 100 触发一次「上香」；一次加很多时逐次补发，不漏触发
+    var offerings_after := floori(incense_total / 100.0)
+    for i in range(offerings_before + 1, offerings_after + 1):
+        EventBus.incense_offering.emit(i * 100)
 
 
 func settle_run() -> void:

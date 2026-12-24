@@ -43,6 +43,10 @@ func _run() -> void:
     _check(player.face == Player.Face.DEVOUT, "初始为顺面")
     _check(player.hp == Player.MAX_HP, "初始满血")
     _check(GameState.incense_total == 0, "本局香火从 0 开始")
+    _check(Juice != null and Sfx != null, "手感与音效自动加载存在")
+    var camera := get_viewport().get_camera_2d()
+    _check(camera is GameCamera, "镜头已创建并生效")
+    _check(Sfx.has_sound("hit") and Sfx.has_sound("parry") and Sfx.has_sound("offering"), "占位音效文件可加载")
 
     var enemies: Array = get_tree().get_nodes_in_group("enemies")
     _check(enemies.size() == 3, "场上有 3 个假人")
@@ -55,6 +59,8 @@ func _run() -> void:
     player._light_attack()
     _check(enemy.hp == 18, "顺面普攻命中（30 - 12 = 18）")
     _check(GameState.incense_total == 1, "命中 +1 香火")
+    _check(Engine.time_scale < 1.0 and Juice.is_hitstop_active(), "命中触发停顿")
+    _check(camera != null and camera.is_shaking(), "命中触发镜头震动")
 
     # 换面内爆：+2 香火，范围伤害 6，清空偏执
     player._switch_face()
@@ -104,10 +110,27 @@ func _run() -> void:
     await _wait_physics(2)
     _check(player.state != Player.State.BLOCK, "松开 K 退出格挡")
 
+    # 每满 100 香火上香：触发信号、眩晕全场敌人
+    var offerings: Array[int] = []
+    var record_offering := func(total: int) -> void: offerings.append(total)
+    EventBus.incense_offering.connect(record_offering)
+    var incense_before_offering := GameState.incense_total
+    var expected_offerings := floori((incense_before_offering + 100) / 100.0) - floori(incense_before_offering / 100.0)
+    GameState.add_incense(GameState.FACE_DEVOUT, 100)
+    EventBus.incense_offering.disconnect(record_offering)
+    _check(offerings.size() == expected_offerings and expected_offerings >= 1, "香火跨过整百触发上香")
+    _check(not offerings.is_empty() and offerings[-1] % 100 == 0, "上香额度是整百")
+    _check(target._stagger_t > 1.0, "上香眩晕近处敌人")
+    _check((enemies[2] as DummyEnemy)._stagger_t > 1.0, "上香眩晕远处敌人")
+
     # 出口门判定
     var arena: GrayboxArena = main.get("_arena")
     _check(arena != null and arena.is_at_exit(440.0), "出口门在右侧可达")
     _check(arena != null and not arena.is_at_exit(100.0), "场地左侧不算出口")
+
+    # 命中停顿自动结束，恢复正常速度（等到上香音效播完再退出，避免退出时音频泄漏）
+    await get_tree().create_timer(1.2, true, false, true).timeout
+    _check(is_equal_approx(Engine.time_scale, 1.0), "停顿结束后 time_scale 恢复 1.0")
 
     _finish()
 

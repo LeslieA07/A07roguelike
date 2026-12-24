@@ -127,6 +127,7 @@ func _physics_process(delta: float) -> void:
             _dash_cd = DASH_COOLDOWN
             _invuln = maxf(_invuln, DASH_TIME + 0.03)
             velocity.y = 0.0
+            Sfx.play("dash", -15.0, randf_range(0.95, 1.05))
             move_and_slide()
             queue_redraw()
             return
@@ -170,8 +171,12 @@ func _switch_face() -> void:
     _burst_radius = 34.0 + 6.0 * stacks
     _burst_t = 0.22
     _swing_t = 0.0
+    Sfx.play("burst", -5.0, randf_range(0.96, 1.04))
+    Juice.shake(2.5, 0.14)
     GameState.add_incense(face, 2 + stacks)
-    _hit_enemies_radius(_burst_radius, 6.0 + 6.0 * stacks, 150.0)
+    var hits := _hit_enemies_radius(_burst_radius, 6.0 + 6.0 * stacks, 150.0)
+    if hits > 0:
+        _hit_feedback(0.055, 3.0)
 
 
 func _light_attack() -> void:
@@ -199,7 +204,14 @@ func _light_attack() -> void:
     _state_timer = duration
     _swing_t = 0.12
     _swing_radius = reach
-    _hit_enemies_front(reach, base, knockback)
+    if face == Face.DEVOUT:
+        Sfx.play("swing_devout", -11.0, randf_range(0.95, 1.05))
+    else:
+        Sfx.play("swing_defiant", -11.0, randf_range(0.95, 1.08))
+    var hits := _hit_enemies_front(reach, base, knockback)
+    if hits > 0:
+        _hit_feedback(0.035, 1.5)
+        Sfx.play("hit", -5.0, randf_range(0.94, 1.06))
 
 
 func _start_block() -> void:
@@ -215,10 +227,16 @@ func _defiant_slam() -> void:
     _swing_t = 0.16
     _swing_radius = 40.0
     _swing_color = Color(0.95, 0.35, 0.20)
-    _hit_enemies_radius(56.0, 20.0, 180.0)
+    Sfx.play("slam", -5.0, randf_range(0.96, 1.04))
+    Juice.shake(3.0, 0.16)
+    var hits := _hit_enemies_radius(56.0, 20.0, 180.0)
+    if hits > 0:
+        _hit_feedback(0.065, 4.5)
+        Sfx.play("hit", -4.0, 0.9)
 
 
-func _hit_enemies_front(reach: float, base_damage: float, knockback: float) -> void:
+func _hit_enemies_front(reach: float, base_damage: float, knockback: float) -> int:
+    var hits := 0
     var dmg := _scaled_damage(base_damage)
     for node in get_tree().get_nodes_in_group("enemies"):
         if not is_instance_valid(node):
@@ -234,9 +252,12 @@ func _hit_enemies_front(reach: float, base_damage: float, knockback: float) -> v
             continue
         if node.has_method("take_damage"):
             node.take_damage(dmg, facing, knockback, face)
+            hits += 1
+    return hits
 
 
-func _hit_enemies_radius(radius: float, base_damage: float, knockback: float) -> void:
+func _hit_enemies_radius(radius: float, base_damage: float, knockback: float) -> int:
+    var hits := 0
     var dmg := _scaled_damage(base_damage)
     for node in get_tree().get_nodes_in_group("enemies"):
         if not is_instance_valid(node):
@@ -250,6 +271,13 @@ func _hit_enemies_radius(radius: float, base_damage: float, knockback: float) ->
         var dir := 1 if diff.x >= 0.0 else -1
         if node.has_method("take_damage"):
             node.take_damage(dmg, dir, knockback, face)
+            hits += 1
+    return hits
+
+
+func _hit_feedback(stop_seconds: float, shake_strength: float) -> void:
+    Juice.hitstop(stop_seconds)
+    Juice.shake(shake_strength, 0.14)
 
 
 func take_damage(amount: int, from_pos: Vector2) -> void:
@@ -265,14 +293,20 @@ func take_damage(amount: int, from_pos: Vector2) -> void:
             _parry_timer = 0.0
             _invuln = 0.2
             _flash = 0.15
+            _hit_feedback(0.085, 3.0)
+            Sfx.play("parry", -3.0, randf_range(0.97, 1.05))
             GameState.add_incense(face, 4)
             _stagger_attacker(from_pos, 1.0)
             return
+        _hit_feedback(0.03, 2.0)
+        Sfx.play("block", -5.0, randf_range(0.95, 1.05))
         _apply_damage(int(ceil(amount * 0.2)))
         _invuln = 0.25
         return
 
     var scaled := int(ceil(amount * (1.0 + 0.08 * obsession_stacks)))
+    _hit_feedback(0.05, 4.0)
+    Sfx.play("hurt", -3.0, randf_range(0.95, 1.05))
     _apply_damage(scaled)
     if state == State.DEAD:
         return

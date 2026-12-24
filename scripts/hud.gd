@@ -9,24 +9,31 @@ func _ready() -> void:
 
 class HudCanvas extends Control:
     const HELP_TEXT := "A/D 移动  空格 跳  Shift 冲刺  J 普攻  K 重击/格挡  Q 换面  E 交互  R 重开"
+    const OFFERING_FLASH_TIME := 1.3
 
     var _font: SystemFont
     var _player: Player
     var _banner := ""
     var _banner_timer := 0.0
+    var _offering_timer := 0.0
 
     func _ready() -> void:
         size = Vector2(480, 270)
         _font = SystemFont.new()
         _font.font_names = PackedStringArray(["Microsoft YaHei", "SimHei", "Noto Sans CJK SC", "PingFang SC", "sans-serif"])
         EventBus.run_event.connect(_on_run_event)
+        EventBus.incense_offering.connect(_on_incense_offering)
 
     func _on_run_event(text: String) -> void:
         _banner = text
         _banner_timer = 8.0
 
+    func _on_incense_offering(_total: int) -> void:
+        _offering_timer = OFFERING_FLASH_TIME
+
     func _process(delta: float) -> void:
         _banner_timer = maxf(_banner_timer - delta, 0.0)
+        _offering_timer = maxf(_offering_timer - delta, 0.0)
         if not is_instance_valid(_player):
             _player = get_tree().get_first_node_in_group("player") as Player
         queue_redraw()
@@ -83,3 +90,12 @@ class HudCanvas extends Control:
         if _banner_timer > 0.0 and _banner != "":
             draw_rect(Rect2(0, 104, 480, 34), Color(0.0, 0.0, 0.0, 0.72))
             draw_string(_font, Vector2(0, 126), _banner, HORIZONTAL_ALIGNMENT_CENTER, 480, 11, Color(0.98, 0.93, 0.82))
+
+        # 上香：每满 100 香火的全屏短闪
+        if _offering_timer > 0.0:
+            var alpha := clampf(_offering_timer / OFFERING_FLASH_TIME, 0.0, 1.0)
+            draw_rect(Rect2(0, 0, 480, 270), Color(0.95, 0.75, 0.30, 0.12 * alpha))
+            draw_rect(Rect2(0, 0, 480, 3), Color(1.0, 0.86, 0.50, 0.8 * alpha))
+            draw_rect(Rect2(0, 267, 480, 3), Color(1.0, 0.86, 0.50, 0.8 * alpha))
+            draw_string(_font, Vector2(0, 154), "上  香", HORIZONTAL_ALIGNMENT_CENTER, 480, 30, Color(1.0, 0.90, 0.60, alpha))
+            draw_string(_font, Vector2(0, 174), "香火满百 · 全场一滞", HORIZONTAL_ALIGNMENT_CENTER, 480, 10, Color(1.0, 0.92, 0.72, 0.9 * alpha))

@@ -21,6 +21,8 @@ config/icon="res://icon.svg"
 
 EventBus="*res://scripts/autoload/event_bus.gd"
 GameState="*res://scripts/autoload/game_state.gd"
+Juice="*res://scripts/autoload/juice.gd"
+Sfx="*res://scripts/autoload/sfx.gd"
 
 [display]
 
