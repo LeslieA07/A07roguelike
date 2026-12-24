@@ -310,13 +310,6 @@ class Overlay extends Node2D:
 		else:
 			_draw_door_text()
 
-	func _ellipse(center: Vector2, rx: float, ry: float, color: Color, points: int = 24) -> void:
-		var pts := PackedVector2Array()
-		for i in points:
-			var a := TAU * float(i) / float(points)
-			pts.append(center + Vector2(cos(a) * rx, sin(a) * ry))
-		draw_colored_polygon(pts, color)
-
 	func _text(font: Font, text: String, cx: float, baseline: float, size: int, color: Color, outline_size: int = 0, outline_color: Color = Color.BLACK) -> void:
 		var width := font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, size).x
 		var pos := Vector2(roundf(cx - width * 0.5), baseline)
@@ -325,29 +318,14 @@ class Overlay extends Node2D:
 		draw_string(font, pos, text, HORIZONTAL_ALIGNMENT_LEFT, -1, size, color)
 
 	func _draw_title() -> void:
-		var t := home.backdrop.time
-		var flick := 0.5 + 0.5 * sin(t * 2.2)
-		# 标题后方的暗色衬底与「品」字背后的暖光
-		_ellipse(Vector2(240, 76), 136.0, 50.0, Color(0.04, 0.03, 0.025, 0.34))
-		_ellipse(Vector2(276, 72), 34.0, 32.0, Color(0.91, 0.60, 0.25, 0.06 + 0.04 * flick))
-		var chars := [["祭", 204.0, Color("f4e9cf")], ["品", 276.0, Color("f0b654")]]
-		for item in chars:
-			var ch: String = item[0]
-			var cx: float = item[1]
-			var col: Color = item[2]
-			# 先画深色投影与描边，再压上暖白 / 烛金的字面
-			_text(home._font_title, ch, cx + 2.0, 101.0, 68, Color(0.03, 0.02, 0.02, 0.75), 6, Color(0.03, 0.02, 0.02, 0.5))
-			_text(home._font_title, ch, cx, 98.0, 68, col, 3, Color(0.10, 0.06, 0.05))
-		# 落款红印「双面」
-		draw_rect(Rect2(318, 80, 18, 20), Color("a8241c"))
-		draw_rect(Rect2(319.5, 81.5, 15, 17), Color(0.96, 0.90, 0.82, 0.45), false, 1.0)
-		_text(home._font_body, "双", 327.0, 89.0, 8, Color("f6ead2"))
-		_text(home._font_body, "面", 327.0, 98.0, 8, Color("f6ead2"))
-		# 标语
-		_text(home._font_body, "一具身体 · 两个面 · 同一份祭品", 240.0, 120.0, 10, Color(0.84, 0.80, 0.72, 0.96), 2, Color(0.05, 0.04, 0.035, 0.85))
-		draw_rect(Rect2(96, 116, 26, 1), Color(0.91, 0.71, 0.29, 0.45))
-		draw_rect(Rect2(358, 116, 26, 1), Color(0.91, 0.71, 0.29, 0.45))
-		_text(home._font_body, "O F F E R I N G", 240.0, 131.0, 7, Color(0.80, 0.75, 0.66, 0.95), 1, Color(0.05, 0.04, 0.035, 0.8))
+		# 简化版标题：干净的「祭品」两字 + 英文副标题，不再用大字、印章和花哨衬底。
+		_text(home._font_bold, "祭品", 240.0, 84.0, 30, Color("f2e6cc"), 2, Color(0.07, 0.05, 0.04, 0.92))
+		var sub := "O F F E R I N G"
+		_text(home._font_body, sub, 240.0, 100.0, 7, Color(0.80, 0.72, 0.58, 0.9), 1, Color(0.07, 0.05, 0.04, 0.8))
+		var sub_w := home._font_body.get_string_size(sub, HORIZONTAL_ALIGNMENT_LEFT, -1, 7).x
+		var line_col := Color(0.91, 0.71, 0.29, 0.35)
+		draw_rect(Rect2(roundf(240.0 - sub_w * 0.5 - 40.0), 97.0, 30.0, 1.0), line_col)
+		draw_rect(Rect2(roundf(240.0 + sub_w * 0.5 + 10.0), 97.0, 30.0, 1.0), line_col)
 
 	func _draw_menu() -> void:
 		var t := home.backdrop.time
