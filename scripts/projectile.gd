@@ -1,16 +1,16 @@
 extends Node2D
 class_name Projectile
-## 飞行物：顺面杖芒 / 贯穿杖芒（玩家）与敌人的投射物。
+## 飞行物：顺面杖芒贯穿（玩家）、弹刀反射光弹与敌人的投射物。
 ## 敌人的投射物命中玩家时，由 Player.receive_projectile 返回结果：
 ## "parried"（弹刀反射）/ "dodged"（无敌帧穿过）/ "perfect_block" / "blocked" / "hit"。
 
 enum Team { PLAYER, ENEMY }
-enum Kind { BOLT, BEAM, ORB, REFLECT }
+enum Kind { BEAM, ORB, REFLECT }
 
 const REFLECT_DAMAGE := 12.0
 
 var team: int = Team.PLAYER
-var kind: int = Kind.BOLT
+var kind: int = Kind.BEAM
 var velocity := Vector2.ZERO
 var damage := 10.0
 var life := 1.0
@@ -62,13 +62,9 @@ func _tick_player_side() -> void:
         node.take_damage(int(round(damage)), dir, knockback, source_face)
         if stagger > 0.0 and node.has_method("stagger") and not (node.has_method("is_dead") and node.is_dead()):
             node.stagger(stagger)
-        Sfx.play("hit", -6.0, 0.95 if kind == Kind.BOLT else 0.84)
-        if kind == Kind.BOLT:
-            Juice.hitstop(0.025)
-            Juice.shake(1.0, 0.08)
-        else:
-            Juice.hitstop(0.05)
-            Juice.shake(2.0, 0.12)
+        Sfx.play("hit", -6.0, 0.84)
+        Juice.hitstop(0.05)
+        Juice.shake(2.0, 0.12)
         if not pierce:
             queue_free()
             return
@@ -109,10 +105,6 @@ func reflect(new_face: int) -> void:
 
 func _draw() -> void:
     match kind:
-        Kind.BOLT:
-            draw_circle(Vector2.ZERO, 4.5, Color(1.0, 0.86, 0.45, 0.22))
-            draw_rect(Rect2(-6.0, -1.5, 12.0, 3.0), Color(1.0, 0.90, 0.55))
-            draw_rect(Rect2(-2.0, -1.5, 4.0, 3.0), Color(1.0, 1.0, 0.90))
         Kind.BEAM:
             draw_circle(Vector2.ZERO, 6.0, Color(1.0, 0.90, 0.55, 0.22))
             draw_rect(Rect2(-13.0, -2.0, 26.0, 4.0), Color(1.0, 0.85, 0.40, 0.88))

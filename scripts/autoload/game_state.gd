@@ -10,7 +10,7 @@ const SAVE_PATH := "user://save.json"
 # costs[i] = 从第 i 级买到 i+1 级的价格；每买一张赎罪券，坛位 +1。
 const UPGRADES := [
     {"id": "ash", "name": "多一截香灰", "desc": "最大生命 +20 / 级", "max_level": 5, "costs": [30, 50, 70, 90, 110]},
-    {"id": "staff", "name": "更长的杖", "desc": "顺面杖芒与贯穿射程 +15% / 级", "max_level": 3, "costs": [40, 65, 90]},
+    {"id": "staff", "name": "更长的杖", "desc": "顺面杖芒贯穿射程 +15% / 级", "max_level": 3, "costs": [40, 65, 90]},
     {"id": "blade", "name": "快半拍的双刃", "desc": "逆面双刀攻速 +10% / 级", "max_level": 3, "costs": [40, 65, 90]},
     {"id": "breath", "name": "第二口气", "desc": "冲刺次数 +1 / 级", "max_level": 2, "costs": [50, 90]},
 ]

@@ -1,7 +1,7 @@
 extends CharacterBody2D
 class_name Player
 ## v0.2 主角：一具身体，两个面，一把力法杖（形如长柄斧）。
-## 顺面：左键从杖尖射出短程杖芒；长按左键挥斧重击；右键/K 按住格挡；E 杖芒贯穿。
+## 顺面：左键挥斧普攻；长按左键接挥斧重击；右键/K 按住格挡；E 杖芒贯穿。
 ## 逆面：拆下两片刀刃成双刀；左键双刀普攻；长按左键双刃重斩；右键/K 按下瞬间弹刀（可弹近战与飞行物）；E 旋刃。
 ## 保留：偏执（每 2.5 秒 +1 层，上限 5，换面清空并内爆）、跳跃、冲刺。
 ## 拼刀：逆面重刀普攻的判定窗口与敌人普攻判定窗口重叠且彼此在武器范围内时触发。
@@ -32,10 +32,12 @@ const CLASH_SELF_DAMAGE := 4
 const BLOCK_PARRY_WINDOW := 0.18
 const BLOCK_CHIP_RATIO := 0.2
 const BLOCK_MOVE_SPEED := 44.0
-const BOLT_SPEED := 380.0
-const BOLT_RANGE := 112.0
-const BOLT_DAMAGE := 10.0
-const BOLT_CD := 0.30
+const AXE_LIGHT_REACH := 44.0
+const AXE_LIGHT_DAMAGE := 12.0
+const AXE_LIGHT_WINDUP := 0.05
+const AXE_LIGHT_DURATION := 0.24
+const AXE_LIGHT_KNOCKBACK := 80.0
+const AXE_LIGHT_CD := 0.32
 const AXE_REACH := 58.0
 const AXE_DAMAGE := 20.0
 const AXE_WINDUP := 0.10
@@ -324,15 +326,16 @@ func _start_light() -> void:
     state = State.ATTACK
     velocity.x *= 0.3
     if face == Face.DEVOUT:
-        _attack_kind = "bolt"
-        _attack_cd = BOLT_CD
-        _state_timer = 0.22
+        _attack_kind = "axe_light"
+        _attack_cd = AXE_LIGHT_CD
+        _state_timer = AXE_LIGHT_DURATION
         _active_t = 0.0
-        _swing_t = 0.10
-        _swing_radius = 20.0
-        _swing_color = Color(0.95, 0.78, 0.35)
-        Sfx.play("swing_devout", -11.0, randf_range(0.95, 1.05))
-        _spawn_bolt()
+        _axe_pending = AXE_LIGHT_WINDUP
+        _swing_t = 0.08
+        _swing_radius = AXE_LIGHT_REACH
+        _swing_color = Color(1.0, 0.86, 0.46)
+        velocity.x = facing * 36.0
+        Sfx.play("swing_devout", -11.0, randf_range(1.05, 1.15))
     else:
         _attack_kind = "blade"
         # 赎罪券「快半拍的双刃」：冷却、动作与判定窗口一起加快。
@@ -448,6 +451,12 @@ func _process_attack(delta: float) -> void:
             if _active_t > 0.0:
                 _scan_dual_heavy()
                 _active_t = maxf(_active_t - delta, 0.0)
+        "axe_light":
+            if _axe_pending > 0.0:
+                _axe_pending -= delta
+                if _axe_pending <= 0.0:
+                    _axe_pending = 0.0
+                    _do_axe_light_hit()
         "axe":
             if _axe_pending > 0.0:
                 _axe_pending -= delta
@@ -472,21 +481,6 @@ func _process_attack(delta: float) -> void:
     if _state_timer <= 0.0 and state == State.ATTACK:
         state = State.NORMAL
         _attack_kind = ""
-
-
-func _spawn_bolt() -> void:
-    var p := Projectile.new()
-    p.team = Projectile.Team.PLAYER
-    p.kind = Projectile.Kind.BOLT
-    p.damage = float(_scaled_damage(BOLT_DAMAGE))
-    p.velocity = Vector2(facing * BOLT_SPEED, 0.0)
-    p.life = BOLT_RANGE * GameState.staff_range_mult() / BOLT_SPEED
-    p.radius = 5.0
-    p.pierce = false
-    p.source_face = face
-    p.knockback = 70.0
-    get_parent().add_child(p)
-    p.global_position = global_position + Vector2(facing * 18.0, -10.0)
 
 
 func _fire_beam() -> void:
@@ -566,6 +560,16 @@ func _scan_dual_heavy() -> void:
     if hits > 0:
         _hit_feedback(0.06, 3.5)
         Sfx.play("hit", -4.0, 0.86)
+
+
+func _do_axe_light_hit() -> void:
+    _swing_t = 0.11
+    _swing_radius = AXE_LIGHT_REACH
+    _swing_color = Color(1.0, 0.84, 0.42)
+    var hits := _hit_enemies_front(AXE_LIGHT_REACH, AXE_LIGHT_DAMAGE, AXE_LIGHT_KNOCKBACK, 32.0)
+    if hits > 0:
+        _hit_feedback(0.045, 2.5)
+        Sfx.play("hit", -5.0, randf_range(1.02, 1.12))
 
 
 func _do_axe_hit() -> void:

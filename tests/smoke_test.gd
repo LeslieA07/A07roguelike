@@ -105,32 +105,40 @@ func _run() -> void:
     var caster: DummyEnemy = enemies[3]
     _check(caster.ranged and not enemy.ranged, "第四个敌人是远程投掷假人")
 
-    # ---------- 顺面普攻：杖尖短程杖芒 ----------
+    # ---------- 顺面普攻：挥斧 ----------
     enemy.hp = 30
-    enemy.position = player.position + Vector2(70, 0)
+    enemy.position = player.position + Vector2(34, 0)
     enemy.velocity = Vector2.ZERO
     enemy._stagger_t = 0.0
+    enemy._windup = -1.0
+    enemy._strike_t = 0.0
+    enemy._strike_done = true
+    enemy.facing = -1
+    var far_enemy: DummyEnemy = enemies[1]
+    far_enemy.hp = 30
+    far_enemy.position = player.position + Vector2(96, 0)
+    far_enemy.velocity = Vector2.ZERO
+    far_enemy._stagger_t = 0.0
     player._start_light()
-    _check(player._attack_kind == "bolt", "顺面左键打出杖芒")
+    _check(player._attack_kind == "axe_light", "顺面左键是挥斧普攻")
     _check(player.state == Player.State.ATTACK, "顺面普攻进入攻击状态")
+    _check(is_equal_approx(player._attack_cd, Player.AXE_LIGHT_CD), "挥斧普攻进入冷却（0.32s）")
     await _wait_physics(1)
-    var bolts := get_tree().get_nodes_in_group("projectiles")
-    _check(bolts.size() == 1 and bolts[0] is Projectile and (bolts[0] as Projectile).kind == Projectile.Kind.BOLT, "生成杖芒飞行物")
-    if bolts.size() == 1:
-        var bolt := bolts[0] as Projectile
-        _check(bolt.team == Projectile.Team.PLAYER and not bolt.pierce, "杖芒属于玩家且不穿透")
-        _check(bolt.life * absf(bolt.velocity.x) <= 130.0, "杖芒射程短（≤130 px）")
-    _check(GameState.offering_total == 0, "飞行物飞行途中尚未计祭品")
-    var bolt_hit := false
+    _check(get_tree().get_nodes_in_group("projectiles").is_empty(), "顺面普攻不再发射杖芒飞行物")
+    _check(enemy.hp == 30 and GameState.offering_total == 0, "挥斧前摇期间尚未造成伤害与祭品")
+    var axe_light_hit := false
     for i in 20:
         await _wait_physics(1)
         if enemy.hp < 30:
-            bolt_hit = true
+            axe_light_hit = true
             break
-    _check(bolt_hit and enemy.hp == 20, "杖芒命中（30 - 10 = 20）")
-    _check(GameState.offering_total == 1, "命中 +1 祭品")
-    await _wait_physics(8)
-    _check(get_tree().get_nodes_in_group("projectiles").is_empty(), "非穿透杖芒命中后消失")
+    _check(axe_light_hit and enemy.hp == 18, "挥斧普攻命中（30 - 12 = 18）")
+    _check(far_enemy.hp == 30, "挥斧普攻打不到远处敌人（距离 96 > 射程 44）")
+    _check(GameState.offering_total == 1, "挥斧命中 +1 祭品")
+    await _wait_physics(24)
+    _check(player.state == Player.State.NORMAL, "挥斧普攻收招回到普通状态")
+    enemy.position = Vector2(420.0, 210.0)   # 挪出场，避免被后续换面内爆波及
+    enemy.velocity = Vector2.ZERO
     Juice.reset()
     player._hit_feedback(0.2, 3.0)
     _check(Engine.time_scale < 1.0 and Juice.is_hitstop_active(), "命中反馈触发停顿")
@@ -253,7 +261,7 @@ func _run() -> void:
     player._hold_consumed = false
     Input.action_press("attack")
     await _wait_physics(3)
-    _check(player.state == Player.State.ATTACK and player._attack_kind == "bolt", "按住左键起手先出普通杖芒")
+    _check(player.state == Player.State.ATTACK and player._attack_kind == "axe_light", "按住左键起手先出普通挥斧")
     await _wait_physics(24)
     _check(player._heavy_cd > 0.0 and player._attack_kind == "axe", "长按左键接出挥斧重击")
     Input.action_release("attack")
@@ -870,16 +878,23 @@ func _run() -> void:
         _check(p2.dash_charges() == 2, "冲刺充能按冷却逐次恢复（第二次）")
         _check(p2._scaled_damage(10.0) == 10, "无偏执无灼刃时伤害 10 → 10")
         p2.face = Player.Face.DEVOUT
-        p2._start_light()
-        await _wait_physics(1)
-        var bolts2 := get_tree().get_nodes_in_group("projectiles")
-        var bolt2: Projectile = null
-        for node in bolts2:
-            if node is Projectile and (node as Projectile).kind == Projectile.Kind.BOLT:
-                bolt2 = node as Projectile
-        var expected_range := Player.BOLT_RANGE * GameState.staff_range_mult()
-        var bolt_range := bolt2.life * absf(bolt2.velocity.x) if bolt2 != null else -1.0
-        _check(bolt2 != null and absf(bolt_range - expected_range) <= Player.BOLT_SPEED / 30.0, "更长的杖让杖芒射程 +30%")
+        p2.state = Player.State.NORMAL
+        p2._attack_kind = ""
+        p2._attack_cd = 0.0
+        p2._heavy_cd = 0.0
+        p2._skill_cd = 0.0
+        var beam2: Projectile = null
+        p2._start_skill()
+        for i in 10:
+            await _wait_physics(1)
+            for node in get_tree().get_nodes_in_group("projectiles"):
+                if node is Projectile and (node as Projectile).kind == Projectile.Kind.BEAM:
+                    beam2 = node as Projectile
+            if beam2 != null:
+                break
+        var expected_range := Player.BEAM_RANGE * GameState.staff_range_mult()
+        var beam_range := beam2.life * absf(beam2.velocity.x) if beam2 != null else -1.0
+        _check(beam2 != null and beam2.pierce and absf(beam_range - expected_range) <= Player.BEAM_SPEED / 30.0, "更长的杖让杖芒贯穿射程 +30%")
         p2.face = Player.Face.DEFIANT
         p2._attack_cd = 0.0
         p2._heavy_cd = 0.0
