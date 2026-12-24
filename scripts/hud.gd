@@ -58,6 +58,7 @@ class HudCanvas extends Control:
             if _player.obsession_stacks > 0:
                 draw_string(_font, Vector2(102, 61), "+%d%% 伤害 / +%d%% 受伤" % [_player.obsession_stacks * 10, _player.obsession_stacks * 8], HORIZONTAL_ALIGNMENT_LEFT, -1, 8, Color(0.85, 0.65, 0.55))
 
+            draw_rect(Rect2(6, 73, 180, 14), Color(0.0, 0.0, 0.0, 0.35))
             draw_string(_font, Vector2(8, 84), "局外香火 %d  ·  坛位 %d  ·  第 %d 局" % [GameState.meta_incense, GameState.altar_level, GameState.runs_started], HORIZONTAL_ALIGNMENT_LEFT, -1, 8, Color(0.66, 0.62, 0.56))
 
         # 香火槽：一个总数，两色染色

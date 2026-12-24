@@ -136,8 +136,7 @@ func _physics_process(delta: float) -> void:
             _light_attack()
         elif Input.is_action_just_pressed("heavy") and _heavy_cd <= 0.0:
             if face == Face.DEVOUT:
-                state = State.BLOCK
-                _parry_timer = PARRY_WINDOW
+                _start_block()
             else:
                 _defiant_slam()
 
@@ -201,6 +200,11 @@ func _light_attack() -> void:
     _swing_t = 0.12
     _swing_radius = reach
     _hit_enemies_front(reach, base, knockback)
+
+
+func _start_block() -> void:
+    state = State.BLOCK
+    _parry_timer = PARRY_WINDOW
 
 
 func _defiant_slam() -> void:
