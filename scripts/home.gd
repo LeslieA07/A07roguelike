@@ -1,6 +1,6 @@
 extends Node2D
 class_name Home
-## 主页（标题主菜单）：夜色祭坛上的《香火》。
+## 主页（标题主菜单）：夜色祭坛上的《祭品》。
 ## 键盘：↑/↓ 或 W/S 选择，Enter/空格确认；鼠标：悬停选择、左键点击。
 ## 菜单三项：开始朝圣（进入灰盒测试场）/ 操作说明 / 离开祭坛。
 ## 彩蛋：左下角有一扇没有标记、没有引导的门，点它 →「你离开了。祭坛还在那里。」
@@ -31,7 +31,7 @@ const HELP_LINES: Array[String] = [
 	"换面  Q（内爆 · 清空偏执）      交互  E      重开  R",
 	"返回主页  Esc",
 	"偏执每 2.5 秒 +1 层（上限 5），换面时清空并触发内爆",
-	"完美格挡有 0.18 秒窗口：不掉血、敌人硬直、+4 香火",
+	"完美格挡有 0.18 秒窗口：不掉血、敌人硬直、+4 祭品",
 ]
 const HELP_NOTE_LINES: Array[String] = [
 	"新版「力法杖 / 双刀 + 技能 + 拼刀」正在重做中，",
@@ -328,10 +328,10 @@ class Overlay extends Node2D:
 	func _draw_title() -> void:
 		var t := home.backdrop.time
 		var flick := 0.5 + 0.5 * sin(t * 2.2)
-		# 标题后方的暗色衬底与「火」字背后的暖光
+		# 标题后方的暗色衬底与「品」字背后的暖光
 		_ellipse(Vector2(240, 76), 136.0, 50.0, Color(0.04, 0.03, 0.025, 0.34))
 		_ellipse(Vector2(276, 72), 34.0, 32.0, Color(0.91, 0.60, 0.25, 0.06 + 0.04 * flick))
-		var chars := [["香", 204.0, Color("f4e9cf")], ["火", 276.0, Color("f0b654")]]
+		var chars := [["祭", 204.0, Color("f4e9cf")], ["品", 276.0, Color("f0b654")]]
 		for item in chars:
 			var ch: String = item[0]
 			var cx: float = item[1]
@@ -345,10 +345,10 @@ class Overlay extends Node2D:
 		_text(home._font_body, "双", 327.0, 89.0, 8, Color("f6ead2"))
 		_text(home._font_body, "面", 327.0, 98.0, 8, Color("f6ead2"))
 		# 标语
-		_text(home._font_body, "一具身体 · 两个面 · 同一炉香", 240.0, 120.0, 10, Color(0.84, 0.80, 0.72, 0.96), 2, Color(0.05, 0.04, 0.035, 0.85))
+		_text(home._font_body, "一具身体 · 两个面 · 同一份祭品", 240.0, 120.0, 10, Color(0.84, 0.80, 0.72, 0.96), 2, Color(0.05, 0.04, 0.035, 0.85))
 		draw_rect(Rect2(96, 116, 26, 1), Color(0.91, 0.71, 0.29, 0.45))
 		draw_rect(Rect2(358, 116, 26, 1), Color(0.91, 0.71, 0.29, 0.45))
-		_text(home._font_body, "I N C E N S E", 240.0, 131.0, 7, Color(0.80, 0.75, 0.66, 0.95), 1, Color(0.05, 0.04, 0.035, 0.8))
+		_text(home._font_body, "O F F E R I N G", 240.0, 131.0, 7, Color(0.80, 0.75, 0.66, 0.95), 1, Color(0.05, 0.04, 0.035, 0.8))
 
 	func _draw_menu() -> void:
 		var t := home.backdrop.time
@@ -395,7 +395,7 @@ class Overlay extends Node2D:
 		draw_rect(Rect2(ix, iy - 1, 8, 2), Color("8a6a34"))
 		draw_rect(Rect2(ix + 1, iy + 1, 6, 3), Color("6b5a3c"))
 		draw_rect(Rect2(ix + 3, iy + 4, 2, 1.5), Color("4a3a28"))
-		var meta_text := "香火 × %d" % GameState.meta_incense
+		var meta_text := "祭品 × %d" % GameState.meta_offering
 		if GameState.altar_level > 0:
 			meta_text += "   ·   坛位 %d" % GameState.altar_level
 		draw_string(home._font_body, Vector2(26, 263), meta_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Color(0.92, 0.85, 0.70, 0.95))

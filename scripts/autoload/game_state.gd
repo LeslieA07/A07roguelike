@@ -1,18 +1,18 @@
 extends Node
 ## 局内与局外的数据账本。
-## 原型说明：香火在底层只有一个总数；devout / defiant 仅用于 UI 染色。
+## 原型说明：祭品在底层只有一个总数；devout / defiant 仅用于 UI 染色。
 
 const FACE_DEVOUT := 0
 const FACE_DEFIANT := 1
 const SAVE_PATH := "user://save.json"
 
 # —— 本局（每次重开清零）——
-var incense_total: int = 0
-var incense_devout: int = 0
-var incense_defiant: int = 0
+var offering_total: int = 0
+var offering_devout: int = 0
+var offering_defiant: int = 0
 
 # —— 局外（持久化）——
-var meta_incense: int = 0
+var meta_offering: int = 0
 var altar_level: int = 0
 var runs_started: int = 0
 var endings_seen: Array = []
@@ -25,39 +25,39 @@ func _ready() -> void:
 
 
 func reset_run() -> void:
-    incense_total = 0
-    incense_devout = 0
-    incense_defiant = 0
+    offering_total = 0
+    offering_devout = 0
+    offering_defiant = 0
     runs_started += 1
-    EventBus.incense_changed.emit(incense_total, incense_devout, incense_defiant)
+    EventBus.offering_changed.emit(offering_total, offering_devout, offering_defiant)
 
 
-func add_incense(face: int, amount: int) -> void:
+func add_offering(face: int, amount: int) -> void:
     if amount <= 0:
         return
-    var offerings_before := floori(incense_total / 100.0)
-    incense_total += amount
+    var altars_before := floori(offering_total / 100.0)
+    offering_total += amount
     if face == FACE_DEVOUT:
-        incense_devout += amount
+        offering_devout += amount
     else:
-        incense_defiant += amount
-    EventBus.incense_changed.emit(incense_total, incense_devout, incense_defiant)
-    # 每满 100 触发一次「上香」；一次加很多时逐次补发，不漏触发
-    var offerings_after := floori(incense_total / 100.0)
-    for i in range(offerings_before + 1, offerings_after + 1):
-        EventBus.incense_offering.emit(i * 100)
+        offering_defiant += amount
+    EventBus.offering_changed.emit(offering_total, offering_devout, offering_defiant)
+    # 每满 100 触发一次「献祭」；一次加很多时逐次补发，不漏触发
+    var altars_after := floori(offering_total / 100.0)
+    for i in range(altars_before + 1, altars_after + 1):
+        EventBus.altar_offering.emit(i * 100)
 
 
 func settle_run() -> void:
     ## 一局结束：金色和红色全部倒进同一个炉子。
-    if incense_total > 0:
-        meta_incense += incense_total
+    if offering_total > 0:
+        meta_offering += offering_total
     save_meta()
 
 
 func save_meta() -> void:
     var data := {
-        "meta_incense": meta_incense,
+        "meta_offering": meta_offering,
         "altar_level": altar_level,
         "runs_started": runs_started,
         "endings_seen": endings_seen,
@@ -81,7 +81,8 @@ func load_meta() -> void:
     if typeof(parsed) != TYPE_DICTIONARY:
         return
     var dict: Dictionary = parsed
-    meta_incense = int(dict.get("meta_incense", 0))
+    # 旧存档（改名前的香火）字段为 meta_incense，自动兼容读入。
+    meta_offering = int(dict.get("meta_offering", dict.get("meta_incense", 0)))
     altar_level = int(dict.get("altar_level", 0))
     runs_started = int(dict.get("runs_started", 0))
     var seen: Variant = dict.get("endings_seen", [])

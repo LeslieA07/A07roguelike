@@ -98,14 +98,14 @@ func take_damage(amount: int, dir: int, knockback: float, face: int) -> void:
         return
     hp -= amount
     _flash_t = 0.1
-    GameState.add_incense(face, 1)
+    GameState.add_offering(face, 1)
     velocity.x = dir * knockback
     if is_on_floor():
         velocity.y = -70.0
     if hp <= 0:
         dead = true
         Sfx.play("enemy_die", -4.0, randf_range(0.95, 1.05))
-        GameState.add_incense(face, 5)
+        GameState.add_offering(face, 5)
         EventBus.enemy_died.emit(global_position)
         queue_free()
         return

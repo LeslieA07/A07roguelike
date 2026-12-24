@@ -51,7 +51,7 @@ func _run() -> void:
     _check(player.is_on_floor(), "玩家落在平地上")
     _check(player.face == Player.Face.DEVOUT, "初始为顺面")
     _check(player.hp == Player.MAX_HP, "初始满血")
-    _check(GameState.incense_total == 0, "本局香火从 0 开始")
+    _check(GameState.offering_total == 0, "本局祭品从 0 开始")
     _check(Juice != null and Sfx != null, "手感与音效自动加载存在")
     var camera := get_viewport().get_camera_2d()
     _check(camera is GameCamera, "镜头已创建并生效")
@@ -67,15 +67,15 @@ func _run() -> void:
     enemy.position = player.position + Vector2(20, 0)
     player._light_attack()
     _check(enemy.hp == 18, "顺面普攻命中（30 - 12 = 18）")
-    _check(GameState.incense_total == 1, "命中 +1 香火")
+    _check(GameState.offering_total == 1, "命中 +1 祭品")
     _check(Engine.time_scale < 1.0 and Juice.is_hitstop_active(), "命中触发停顿")
     _check(camera != null and camera.is_shaking(), "命中触发镜头震动")
 
-    # 换面内爆：+2 香火，范围伤害 6，清空偏执
+    # 换面内爆：+2 祭品，范围伤害 6，清空偏执
     player._switch_face()
     _check(player.face == Player.Face.DEFIANT, "换到逆面")
     _check(enemy.hp == 12, "内爆命中（18 - 6 = 12）")
-    _check(GameState.incense_total == 4, "内爆 +2 与命中 +1（累计 4）")
+    _check(GameState.offering_total == 4, "内爆 +2 与命中 +1（累计 4）")
 
     # 逆面普攻击杀：伤害 8，命中 +1、击杀 +5
     enemy.position = player.position + Vector2(20, 0)
@@ -84,7 +84,7 @@ func _run() -> void:
     enemy.position = player.position + Vector2(20, 0)
     player._light_attack()
     _check(enemy.dead, "假人被击杀")
-    _check(GameState.incense_total == 11, "命中 +1 与击杀 +5（累计 11）")
+    _check(GameState.offering_total == 11, "命中 +1 与击杀 +5（累计 11）")
     await _wait_physics(1)
     _check(not is_instance_valid(enemy), "假人已从场景移除")
 
@@ -110,34 +110,34 @@ func _run() -> void:
     player._start_block()
     _check(player.state == Player.State.BLOCK, "顺面可进入格挡状态")
 
-    var incense_before := GameState.incense_total
+    var offering_before := GameState.offering_total
     var hp_before := player.hp
     player.take_damage(10, player.position + Vector2(20, 0))
     _check(player.hp == hp_before, "完美格挡不掉血")
-    _check(GameState.incense_total == incense_before + 4, "完美格挡 +4 香火")
+    _check(GameState.offering_total == offering_before + 4, "完美格挡 +4 祭品")
     _check(target._stagger_t > 0.9, "完美格挡硬直敌人")
     await _wait_physics(2)
     _check(player.state != Player.State.BLOCK, "松开 K 退出格挡")
 
-    # 每满 100 香火上香：触发信号、眩晕全场敌人
-    var offerings: Array[int] = []
-    var record_offering := func(total: int) -> void: offerings.append(total)
-    EventBus.incense_offering.connect(record_offering)
-    var incense_before_offering := GameState.incense_total
-    var expected_offerings := floori((incense_before_offering + 100) / 100.0) - floori(incense_before_offering / 100.0)
-    GameState.add_incense(GameState.FACE_DEVOUT, 100)
-    EventBus.incense_offering.disconnect(record_offering)
-    _check(offerings.size() == expected_offerings and expected_offerings >= 1, "香火跨过整百触发上香")
-    _check(not offerings.is_empty() and offerings[-1] % 100 == 0, "上香额度是整百")
-    _check(target._stagger_t > 1.0, "上香眩晕近处敌人")
-    _check((enemies[2] as DummyEnemy)._stagger_t > 1.0, "上香眩晕远处敌人")
+    # 每满 100 祭品献祭：触发信号、眩晕全场敌人
+    var altar_events: Array[int] = []
+    var record_altar_offering := func(total: int) -> void: altar_events.append(total)
+    EventBus.altar_offering.connect(record_altar_offering)
+    var offering_before_altar := GameState.offering_total
+    var expected_altars := floori((offering_before_altar + 100) / 100.0) - floori(offering_before_altar / 100.0)
+    GameState.add_offering(GameState.FACE_DEVOUT, 100)
+    EventBus.altar_offering.disconnect(record_altar_offering)
+    _check(altar_events.size() == expected_altars and expected_altars >= 1, "祭品跨过整百触发献祭")
+    _check(not altar_events.is_empty() and altar_events[-1] % 100 == 0, "献祭额度是整百")
+    _check(target._stagger_t > 1.0, "献祭眩晕近处敌人")
+    _check((enemies[2] as DummyEnemy)._stagger_t > 1.0, "献祭眩晕远处敌人")
 
     # 出口门判定
     var arena: GrayboxArena = main.get("_arena")
     _check(arena != null and arena.is_at_exit(440.0), "出口门在右侧可达")
     _check(arena != null and not arena.is_at_exit(100.0), "场地左侧不算出口")
 
-    # 命中停顿自动结束，恢复正常速度（等到上香音效播完再退出，避免退出时音频泄漏）
+    # 命中停顿自动结束，恢复正常速度（等到献祭音效播完再退出，避免退出时音频泄漏）
     await get_tree().create_timer(1.2, true, false, true).timeout
     _check(is_equal_approx(Engine.time_scale, 1.0), "停顿结束后 time_scale 恢复 1.0")
 
@@ -174,7 +174,7 @@ func _run() -> void:
     if had_save:
         save_backup = FileAccess.get_file_as_string(save_global)
     var door_flag_before := GameState.left_through_door
-    var meta_before := GameState.meta_incense
+    var meta_before := GameState.meta_offering
     var altar_before := GameState.altar_level
     var runs_before := GameState.runs_started
     GameState.left_through_door = false
@@ -196,7 +196,7 @@ func _run() -> void:
     await get_tree().process_frame
 
     GameState.left_through_door = door_flag_before
-    GameState.meta_incense = meta_before
+    GameState.meta_offering = meta_before
     GameState.altar_level = altar_before
     GameState.runs_started = runs_before
     if had_save:
@@ -207,6 +207,32 @@ func _run() -> void:
     else:
         DirAccess.remove_absolute(save_global)
     _check(GameState.left_through_door == door_flag_before, "主页测试已还原局外状态")
+
+    # ---------- 改名迁移：旧存档的 meta_incense（香火）读入为 meta_offering（祭品） ----------
+    var endings_before: Array = GameState.endings_seen.duplicate()
+    var legacy_file := FileAccess.open(save_global, FileAccess.WRITE)
+    if legacy_file != null:
+        legacy_file.store_string('{"meta_incense": 7, "altar_level": 2, "runs_started": 3, "endings_seen": [], "left_through_door": true}')
+        legacy_file.close()
+    GameState.load_meta()
+    _check(GameState.meta_offering == 7 and GameState.altar_level == 2 and GameState.left_through_door, "旧存档 meta_incense 兼容读入为祭品")
+    GameState.save_meta()
+    var rewritten: Variant = JSON.parse_string(FileAccess.get_file_as_string(save_global))
+    _check(typeof(rewritten) == TYPE_DICTIONARY and (rewritten as Dictionary).has("meta_offering") and not (rewritten as Dictionary).has("meta_incense"), "存档改写为 meta_offering")
+    if had_save:
+        var restore_legacy := FileAccess.open(save_global, FileAccess.WRITE)
+        if restore_legacy != null:
+            restore_legacy.store_string(save_backup)
+            restore_legacy.close()
+        GameState.load_meta()
+    else:
+        DirAccess.remove_absolute(save_global)
+        GameState.meta_offering = meta_before
+        GameState.altar_level = altar_before
+        GameState.runs_started = runs_before
+        GameState.left_through_door = door_flag_before
+        GameState.endings_seen = endings_before
+
     # 等主页测试触发的占位音效播完再退出（offering 约 0.9s），避免退出时报告资源泄漏。
     await get_tree().create_timer(1.2, true, false, true).timeout
 

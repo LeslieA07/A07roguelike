@@ -21,22 +21,22 @@ func _ready() -> void:
     _total_enemies = get_tree().get_nodes_in_group("enemies").size()
     _arena.player.died.connect(_on_player_died)
     EventBus.enemy_died.connect(_on_enemy_died)
-    EventBus.incense_offering.connect(_on_incense_offering)
+    EventBus.altar_offering.connect(_on_altar_offering)
 
 
 func _on_player_died() -> void:
-    _finish("你死了 — 香火已入账。R 重开 · Esc 返回主页")
+    _finish("你死了 — 祭品已入账。R 重开 · Esc 返回主页")
 
 
 func _on_enemy_died(_world_position: Vector2) -> void:
     _kills += 1
     Juice.shake(1.5, 0.1)
     if _kills >= _total_enemies and not _finished:
-        _finish("考场清空 — 香火已入账。R 再来一局 · Esc 返回主页")
+        _finish("考场清空 — 祭品已入账。R 再来一局 · Esc 返回主页")
 
 
-func _on_incense_offering(_total: int) -> void:
-    ## 每满 100 香火：全场眩晕一瞬，烛火（镜头）一震。
+func _on_altar_offering(_total: int) -> void:
+    ## 每满 100 祭品：全场眩晕一瞬，烛火（镜头）一震。
     if _finished:
         return
     for node in get_tree().get_nodes_in_group("enemies"):
@@ -59,7 +59,7 @@ func _unhandled_input(event: InputEvent) -> void:
     if event.is_action_pressed("restart"):
         get_tree().call_deferred("reload_current_scene")
     elif event.is_action_pressed("ui_cancel"):
-        # Esc：回主页（不结算，本局香火不入账，和重开一致）。
+        # Esc：回主页（不结算，本局祭品不入账，和重开一致）。
         Sfx.play("door", -8.0, 1.05)
         get_tree().call_deferred("change_scene_to_file", HOME_SCENE)
     elif event.is_action_pressed("interact") and not _finished:

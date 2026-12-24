@@ -10,7 +10,7 @@ config_version=5
 
 [application]
 
-config/name="香火"
+config/name="祭品"
 config/description="横版双面动作肉鸽 —— 灰盒原型"
 config/version="0.2.0"
 run/main_scene="res://scenes/home.tscn"

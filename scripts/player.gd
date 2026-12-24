@@ -173,7 +173,7 @@ func _switch_face() -> void:
     _swing_t = 0.0
     Sfx.play("burst", -5.0, randf_range(0.96, 1.04))
     Juice.shake(2.5, 0.14)
-    GameState.add_incense(face, 2 + stacks)
+    GameState.add_offering(face, 2 + stacks)
     var hits := _hit_enemies_radius(_burst_radius, 6.0 + 6.0 * stacks, 150.0)
     if hits > 0:
         _hit_feedback(0.055, 3.0)
@@ -295,7 +295,7 @@ func take_damage(amount: int, from_pos: Vector2) -> void:
             _flash = 0.15
             _hit_feedback(0.085, 3.0)
             Sfx.play("parry", -3.0, randf_range(0.97, 1.05))
-            GameState.add_incense(face, 4)
+            GameState.add_offering(face, 4)
             _stagger_attacker(from_pos, 1.0)
             return
         _hit_feedback(0.03, 2.0)

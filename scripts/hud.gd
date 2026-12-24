@@ -22,13 +22,13 @@ class HudCanvas extends Control:
         _font = SystemFont.new()
         _font.font_names = PackedStringArray(["Microsoft YaHei", "SimHei", "Noto Sans CJK SC", "PingFang SC", "sans-serif"])
         EventBus.run_event.connect(_on_run_event)
-        EventBus.incense_offering.connect(_on_incense_offering)
+        EventBus.altar_offering.connect(_on_altar_offering)
 
     func _on_run_event(text: String) -> void:
         _banner = text
         _banner_timer = 8.0
 
-    func _on_incense_offering(_total: int) -> void:
+    func _on_altar_offering(_total: int) -> void:
         _offering_timer = OFFERING_FLASH_TIME
 
     func _process(delta: float) -> void:
@@ -66,10 +66,10 @@ class HudCanvas extends Control:
                 draw_string(_font, Vector2(102, 61), "+%d%% 伤害 / +%d%% 受伤" % [_player.obsession_stacks * 10, _player.obsession_stacks * 8], HORIZONTAL_ALIGNMENT_LEFT, -1, 8, Color(0.85, 0.65, 0.55))
 
             draw_rect(Rect2(6, 73, 180, 14), Color(0.0, 0.0, 0.0, 0.35))
-            draw_string(_font, Vector2(8, 84), "局外香火 %d  ·  坛位 %d  ·  第 %d 局" % [GameState.meta_incense, GameState.altar_level, GameState.runs_started], HORIZONTAL_ALIGNMENT_LEFT, -1, 8, Color(0.66, 0.62, 0.56))
+            draw_string(_font, Vector2(8, 84), "局外祭品 %d  ·  坛位 %d  ·  第 %d 局" % [GameState.meta_offering, GameState.altar_level, GameState.runs_started], HORIZONTAL_ALIGNMENT_LEFT, -1, 8, Color(0.66, 0.62, 0.56))
 
-        # 香火槽：一个总数，两色染色
-        var total := GameState.incense_total
+        # 祭品槽：一个总数，两色染色
+        var total := GameState.offering_total
         var bar_pos := Vector2(140, 250)
         var bar_size := Vector2(200, 10)
         draw_rect(Rect2(bar_pos - Vector2(2, 2), bar_size + Vector2(4, 4)), Color(0.10, 0.09, 0.08, 0.9))
@@ -78,24 +78,24 @@ class HudCanvas extends Control:
             var to_next := total % 100
             var fill_units := 100 if to_next == 0 else to_next
             var ratio := float(fill_units) / 100.0
-            var devout_ratio := float(GameState.incense_devout) / float(total)
+            var devout_ratio := float(GameState.offering_devout) / float(total)
             var w_total := bar_size.x * ratio
             var w_devout := w_total * devout_ratio
             draw_rect(Rect2(bar_pos.x, bar_pos.y, w_devout, bar_size.y), Color(0.91, 0.71, 0.29))
             draw_rect(Rect2(bar_pos.x + w_devout, bar_pos.y, w_total - w_devout, bar_size.y), Color(0.75, 0.25, 0.18))
-        draw_string(_font, Vector2(bar_pos.x, bar_pos.y - 5), "香火 %d" % total, HORIZONTAL_ALIGNMENT_CENTER, bar_size.x, 10, Color(0.95, 0.90, 0.80))
-        draw_string(_font, Vector2(bar_pos.x, 267), "顺 %d" % GameState.incense_devout, HORIZONTAL_ALIGNMENT_LEFT, -1, 7, Color(0.91, 0.71, 0.29))
-        draw_string(_font, Vector2(bar_pos.x, 267), "逆 %d" % GameState.incense_defiant, HORIZONTAL_ALIGNMENT_RIGHT, bar_size.x, 7, Color(0.80, 0.34, 0.26))
+        draw_string(_font, Vector2(bar_pos.x, bar_pos.y - 5), "祭品 %d" % total, HORIZONTAL_ALIGNMENT_CENTER, bar_size.x, 10, Color(0.95, 0.90, 0.80))
+        draw_string(_font, Vector2(bar_pos.x, 267), "顺 %d" % GameState.offering_devout, HORIZONTAL_ALIGNMENT_LEFT, -1, 7, Color(0.91, 0.71, 0.29))
+        draw_string(_font, Vector2(bar_pos.x, 267), "逆 %d" % GameState.offering_defiant, HORIZONTAL_ALIGNMENT_RIGHT, bar_size.x, 7, Color(0.80, 0.34, 0.26))
 
         if _banner_timer > 0.0 and _banner != "":
             draw_rect(Rect2(0, 104, 480, 34), Color(0.0, 0.0, 0.0, 0.72))
             draw_string(_font, Vector2(0, 126), _banner, HORIZONTAL_ALIGNMENT_CENTER, 480, 11, Color(0.98, 0.93, 0.82))
 
-        # 上香：每满 100 香火的全屏短闪
+        # 献祭：每满 100 祭品的全屏短闪
         if _offering_timer > 0.0:
             var alpha := clampf(_offering_timer / OFFERING_FLASH_TIME, 0.0, 1.0)
             draw_rect(Rect2(0, 0, 480, 270), Color(0.95, 0.75, 0.30, 0.12 * alpha))
             draw_rect(Rect2(0, 0, 480, 3), Color(1.0, 0.86, 0.50, 0.8 * alpha))
             draw_rect(Rect2(0, 267, 480, 3), Color(1.0, 0.86, 0.50, 0.8 * alpha))
-            draw_string(_font, Vector2(0, 154), "上  香", HORIZONTAL_ALIGNMENT_CENTER, 480, 30, Color(1.0, 0.90, 0.60, alpha))
-            draw_string(_font, Vector2(0, 174), "香火满百 · 全场一滞", HORIZONTAL_ALIGNMENT_CENTER, 480, 10, Color(1.0, 0.92, 0.72, 0.9 * alpha))
+            draw_string(_font, Vector2(0, 154), "献  祭", HORIZONTAL_ALIGNMENT_CENTER, 480, 30, Color(1.0, 0.90, 0.60, alpha))
+            draw_string(_font, Vector2(0, 174), "祭品满百 · 全场一滞", HORIZONTAL_ALIGNMENT_CENTER, 480, 10, Color(1.0, 0.92, 0.72, 0.9 * alpha))
