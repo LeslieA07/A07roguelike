@@ -240,7 +240,7 @@
 
 ## 12. 技术方案（Godot 4）
 
-- 版本：Godot 4.4+（标准版），渲染 `gl_compatibility`，GDScript。
+- 版本：Godot 4.8+（标准版），渲染 `gl_compatibility`，GDScript。
 - 视口 480×270，窗口覆盖 1440×810（3x），拉伸模式 `viewport` / `keep`；最近邻过滤；开启 2D 像素吸附。
 - 自动加载：`EventBus`（跨场景信号）、`GameState`（局内 / 局外数据与存档）、`Juice`（命中停顿 / 震屏）、`Sfx`（占位音效播放）。
 - 正式结构（M2 起）：`Main` 三态 —— `Hub`（大厅）/ `Run`（局内）/ `Ending`（终章），HUD 作为常驻 CanvasLayer。

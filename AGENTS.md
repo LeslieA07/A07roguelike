@@ -9,4 +9,4 @@
 ## 技能库（awesome-gamedev-agent-skills）
 
 - For any game-development task, load the `router` skill first and follow the skill it points to.
-- 技能库先以 `router` 为入口；本机项目固定 Godot 4.4.1，技能库以 Godot 4.8 为验证基线，采纳示例 API 前先确认 4.4.1 支持。
+- 项目固定 Godot 4.8（`project.godot` / `.tools/godot/`），与技能库验证基线一致。

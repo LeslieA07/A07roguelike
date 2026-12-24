@@ -60,12 +60,12 @@
 
 ## 运行
 
-本机已放好便携版 Godot 4.4.1 在 `.tools/godot/`（此目录不纳入 git）：
+本机已放好便携版 Godot 4.8-stable 在 `.tools/godot/`（此目录不纳入 git）：
 
 - 双击 **启动游戏.bat**：直接运行主场景。
 - 双击 **打开Godot编辑器.bat**：打开 Godot 编辑器，改完按 **F5** 运行。
 
-换一台机器时：安装 **Godot 4.4 或更新**（标准版即可，不需要 .NET），在项目管理器里导入本目录的 `project.godot`，按 **F5** 运行主场景 `scenes/home.tscn`（主页）；祭坛大厅是 `scenes/hub.tscn`（从主页「开始朝圣」进入），灰盒测试场是 `scenes/main.tscn`。
+换一台机器时：安装 **Godot 4.8 或更新**（标准版即可，不需要 .NET），在项目管理器里导入本目录的 `project.godot`，按 **F5** 运行主场景 `scenes/home.tscn`（主页）；祭坛大厅是 `scenes/hub.tscn`（从主页「开始朝圣」进入），灰盒测试场是 `scenes/main.tscn`。
 
 > 本机的两个 .bat 会把游戏存档目录（`APPDATA`）指到 `.tools/appdata/`，这样无论用 .bat 还是编辑器运行，局外祭品等存档都是同一份。
 
@@ -92,7 +92,7 @@ godot --headless --path . res://tests/smoke_test.tscn
 
 ## 验证状态（2026-12-24）
 
-- 已用官方 Godot 4.4.1 Windows 版 headless 验证：工程导入无脚本报错；冒烟测试 **203 项全部通过**（灰盒 v0.2 战斗、主页 19 项、改名迁移 2 项、大厅与局外加成 71 项）。
+- 已用官方 Godot 4.8-stable Windows 版 headless 验证：工程导入无脚本报错；冒烟测试 **203 项全部通过**（灰盒 v0.2 战斗、主页 19 项、改名迁移 2 项、大厅与局外加成 71 项）。
 - 场景切换：主页 → 开始朝圣 → 祭坛大厅 → 朝圣之门 → `main.tscn` → Esc → 大厅 → Esc → 主页；真实切换同样验证过大厅五站点交互与购买流程（由大厅测试覆盖）。
 - 窗口模式截取 480×270 实际画面：`docs/hub.png`（大厅，mock 存档：祭品 57 / 坛位 2 / 香灰 Lv1 + 长杖 Lv1 / 恩典余烬）、`docs/home.png`（主页）、`docs/graybox_m1.png`（测试场新 HUD 与 4 敌）、`docs/combat_v02.png`（顺面杖芒命中 + 敌人预警 + 祭品 +1）、`docs/combat_parry_v02.png`（逆面弹刀成功 + 飘字「弹刀!」+ 祭品计数）。另临时截取并检查了操作说明面板与大厅小贩面板：新版 5 行操作 + 2 行注记、赎罪券列表 4 行在 480×270 下不溢出（临时图已删除）。
 - 临时窗口脚本真实跑过弹刀流程：逆面按下弹刀、敌人出手 → 玩家无伤、祭品 +4、玩家回到普通状态（`offered=6` 为先前内爆 +2 后再弹刀 +4）。
