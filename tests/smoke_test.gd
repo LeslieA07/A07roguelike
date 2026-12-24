@@ -141,6 +141,75 @@ func _run() -> void:
     await get_tree().create_timer(1.2, true, false, true).timeout
     _check(is_equal_approx(Engine.time_scale, 1.0), "停顿结束后 time_scale 恢复 1.0")
 
+    # ---------- 主页 ----------
+    _check(str(ProjectSettings.get_setting("application/run/main_scene")) == "res://scenes/home.tscn", "主场景是主页")
+    var home_scene: PackedScene = load("res://scenes/home.tscn")
+    _check(home_scene != null, "主页场景可加载")
+    var home: Home = home_scene.instantiate()
+    add_child(home)
+    await get_tree().process_frame
+    _check(home.MENU_LABELS.size() == 3 and home.MENU_LABELS[0] == "开始朝圣" and home.MENU_LABELS[1] == "操作说明" and home.MENU_LABELS[2] == "离开祭坛", "主页三个菜单项")
+    _check(home.phase == Home.Phase.IDLE and home.selected == 0, "主页初始待机并选中第一项")
+    _check(home.item_at(home.get_menu_item_rect(1).get_center()) == 1, "菜单点击热区命中")
+    _check(home.item_at(Vector2(4, 4)) == -1, "菜单外不命中")
+    home._move_selection(1)
+    home._move_selection(1)
+    _check(home.selected == 2, "下键移到第三项")
+    home._move_selection(1)
+    _check(home.selected == 0, "下键在末尾循环回第一项")
+    home._open_help()
+    _check(home.phase == Home.Phase.HELP, "操作说明可打开")
+    home._close_help()
+    _check(home.phase == Home.Phase.IDLE, "操作说明可关闭")
+    home._begin_start()
+    _check(home.phase == Home.Phase.FADING_START, "确认开始进入淡出")
+    home.phase = Home.Phase.IDLE
+    home.phase_time = 0.0
+    home.fade = 0.0
+
+    # 备份存档与局外字段，主页测试结束后原样还原，避免污染玩家存档。
+    var save_global := ProjectSettings.globalize_path("user://save.json")
+    var had_save := FileAccess.file_exists(save_global)
+    var save_backup := ""
+    if had_save:
+        save_backup = FileAccess.get_file_as_string(save_global)
+    var door_flag_before := GameState.left_through_door
+    var meta_before := GameState.meta_incense
+    var altar_before := GameState.altar_level
+    var runs_before := GameState.runs_started
+    GameState.left_through_door = false
+    home._begin_door_leave()
+    _check(home.phase == Home.Phase.DOOR_FADE_OUT, "点击暗门进入淡出")
+    home._process(Home.DOOR_FADE_TIME + 0.01)
+    _check(home.phase == Home.Phase.DOOR_TEXT, "暗门淡出后进入黑屏文字")
+    home._continue_from_door_text()
+    _check(home.phase == Home.Phase.DOOR_TEXT, "黑屏 0.8 秒内按键无效")
+    home._process(Home.DOOR_TEXT_MIN_TIME + 0.01)
+    home._continue_from_door_text()
+    _check(home.phase == Home.Phase.DOOR_FADE_IN, "黑屏后按键返回")
+    _check(GameState.left_through_door, "离开暗门被记住")
+    var saved_after_door: Variant = JSON.parse_string(FileAccess.get_file_as_string(save_global))
+    _check(typeof(saved_after_door) == TYPE_DICTIONARY and bool((saved_after_door as Dictionary).get("left_through_door", false)), "暗门记忆写入存档")
+    home._process(Home.DOOR_RETURN_FADE_TIME + 0.01)
+    _check(home.phase == Home.Phase.IDLE and home.came_back_timer > 0.0, "返回后回到主页并显示「你回来了」")
+    home.queue_free()
+    await get_tree().process_frame
+
+    GameState.left_through_door = door_flag_before
+    GameState.meta_incense = meta_before
+    GameState.altar_level = altar_before
+    GameState.runs_started = runs_before
+    if had_save:
+        var restore_file := FileAccess.open(save_global, FileAccess.WRITE)
+        if restore_file != null:
+            restore_file.store_string(save_backup)
+            restore_file.close()
+    else:
+        DirAccess.remove_absolute(save_global)
+    _check(GameState.left_through_door == door_flag_before, "主页测试已还原局外状态")
+    # 等主页测试触发的占位音效播完再退出（offering 约 0.9s），避免退出时报告资源泄漏。
+    await get_tree().create_timer(1.2, true, false, true).timeout
+
     _finish()
 
 

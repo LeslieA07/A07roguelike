@@ -16,6 +16,8 @@ var meta_incense: int = 0
 var altar_level: int = 0
 var runs_started: int = 0
 var endings_seen: Array = []
+## 是否曾从主页角落那扇没有标记的门离开过（第四面墙彩蛋）。
+var left_through_door: bool = false
 
 
 func _ready() -> void:
@@ -59,6 +61,7 @@ func save_meta() -> void:
         "altar_level": altar_level,
         "runs_started": runs_started,
         "endings_seen": endings_seen,
+        "left_through_door": left_through_door,
     }
     var file := FileAccess.open(SAVE_PATH, FileAccess.WRITE)
     if file == null:
@@ -84,3 +87,4 @@ func load_meta() -> void:
     var seen: Variant = dict.get("endings_seen", [])
     if typeof(seen) == TYPE_ARRAY:
         endings_seen = seen
+    left_through_door = bool(dict.get("left_through_door", false))
