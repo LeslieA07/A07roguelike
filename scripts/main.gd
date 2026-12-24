@@ -1,7 +1,7 @@
 extends Node2D
 ## 灰盒测试场的装配与一局结算。
 
-const HOME_SCENE := "res://scenes/home.tscn"
+const HUB_SCENE := "res://scenes/hub.tscn"
 
 var _arena: GrayboxArena
 var _camera: GameCamera
@@ -25,14 +25,14 @@ func _ready() -> void:
 
 
 func _on_player_died() -> void:
-    _finish("你死了 — 祭品已入账。R 重开 · Esc 返回主页")
+    _finish("你死了 — 祭品已入账。R 重开 · Esc 回大厅", "died")
 
 
 func _on_enemy_died(_world_position: Vector2) -> void:
     _kills += 1
     Juice.shake(1.5, 0.1)
     if _kills >= _total_enemies and not _finished:
-        _finish("考场清空 — 祭品已入账。R 再来一局 · Esc 返回主页")
+        _finish("考场清空 — 祭品已入账。R 再来一局 · Esc 回大厅", "cleared")
 
 
 func _on_altar_offering(_total: int) -> void:
@@ -47,10 +47,17 @@ func _on_altar_offering(_total: int) -> void:
     Sfx.play("offering", -4.0)
 
 
-func _finish(text: String) -> void:
+func exit_scene() -> String:
+    ## Esc 与局末离场回到的地方：大厅。
+    return HUB_SCENE
+
+
+func _finish(text: String, kind: String = "") -> void:
     if _finished:
         return
     _finished = true
+    GameState.last_run_kind = kind
+    GameState.last_run_offering = GameState.offering_total
     GameState.settle_run()
     EventBus.run_event.emit(text)
 
@@ -59,10 +66,10 @@ func _unhandled_input(event: InputEvent) -> void:
     if event.is_action_pressed("restart"):
         get_tree().call_deferred("reload_current_scene")
     elif event.is_action_pressed("ui_cancel"):
-        # Esc：回主页（不结算，本局祭品不入账，和重开一致）。
+        # Esc：回大厅（不结算，本局祭品不入账，和重开一致）。
         Sfx.play("door", -8.0, 1.05)
-        get_tree().call_deferred("change_scene_to_file", HOME_SCENE)
+        get_tree().call_deferred("change_scene_to_file", HUB_SCENE)
     elif event.is_action_pressed("interact") and not _finished:
         if is_instance_valid(_arena) and _arena.is_at_exit(_arena.player.global_position.x):
             Sfx.play("door", -6.0)
-            _finish("你离开了。祭坛还在那里。R 重开 · Esc 返回主页")
+            _finish("你离开了。祭坛还在那里。R 重开 · Esc 回大厅", "left")

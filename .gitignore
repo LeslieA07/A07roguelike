@@ -12,5 +12,6 @@ build/
 .DS_Store
 Thumbs.db
 
-# 本地便携引擎（不纳入 git）
+# 本地便携引擎与本地技能库（不纳入 git）
 .tools/
+.agents/

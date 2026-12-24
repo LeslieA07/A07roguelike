@@ -64,6 +64,8 @@ const SPIN_KNOCKBACK := 170.0
 var face: int = Face.DEVOUT
 var state: int = State.NORMAL
 var facing: int = 1
+## 动态最大生命：基础 MAX_HP + 大厅赎罪券「多一截香灰」+ 本局恩典「余烬」。
+var max_hp: int = MAX_HP
 var hp: int = MAX_HP
 var obsession_stacks: int = 0
 
@@ -75,6 +77,8 @@ var _attack_cd := 0.0
 var _heavy_cd := 0.0
 var _skill_cd := 0.0
 var _dash_cd := 0.0
+var _dash_charges := 1
+var _dash_max_charges := 1
 var _switch_cd := 0.0
 var _invuln := 0.0
 var _block_parry_timer := 0.0
@@ -106,12 +110,26 @@ func _ready() -> void:
     var col := CollisionShape2D.new()
     col.shape = shape
     add_child(col)
-    EventBus.player_health_changed.emit(hp, MAX_HP)
+    # 大厅战前准备：赎罪券与恩典在开局时结算成这一局的数值。
+    max_hp = MAX_HP + GameState.max_hp_bonus()
+    hp = max_hp
+    _dash_max_charges = 1 + GameState.extra_dash_charges()
+    _dash_charges = _dash_max_charges
+    EventBus.player_health_changed.emit(hp, max_hp)
     EventBus.face_changed.emit(face)
 
 
 func is_dead() -> bool:
     return state == State.DEAD
+
+
+func dash_charges() -> int:
+    ## 当前可用冲刺次数（「第二口气」让它多于 1）。
+    return _dash_charges
+
+
+func max_dash_charges() -> int:
+    return _dash_max_charges
 
 
 func skill_name() -> String:
@@ -131,7 +149,15 @@ func _physics_process(delta: float) -> void:
     _attack_cd = maxf(_attack_cd - delta, 0.0)
     _heavy_cd = maxf(_heavy_cd - delta, 0.0)
     _skill_cd = maxf(_skill_cd - delta, 0.0)
-    _dash_cd = maxf(_dash_cd - delta, 0.0)
+    if _dash_charges < _dash_max_charges:
+        # 冲刺充能：每 DASH_COOLDOWN 秒回一格；回满后才重新开始计时。
+        _dash_cd = maxf(_dash_cd - delta, 0.0)
+        if _dash_cd <= 0.0:
+            _dash_charges += 1
+            if _dash_charges < _dash_max_charges:
+                _dash_cd = DASH_COOLDOWN
+    else:
+        _dash_cd = 0.0
     _switch_cd = maxf(_switch_cd - delta, 0.0)
     _invuln = maxf(_invuln - delta, 0.0)
     _flash = maxf(_flash - delta, 0.0)
@@ -187,7 +213,7 @@ func _physics_process(delta: float) -> void:
         _:
             if dir != 0.0:
                 facing = int(signf(dir))
-                var speed := DEVOUT_SPEED if face == Face.DEVOUT else DEFIANT_SPEED
+                var speed := (DEVOUT_SPEED if face == Face.DEVOUT else DEFIANT_SPEED) * GameState.move_speed_mult()
                 velocity.x = dir * speed
             else:
                 velocity.x = move_toward(velocity.x, 0.0, 1600.0 * delta)
@@ -207,7 +233,7 @@ func _physics_process(delta: float) -> void:
 
 
 func _handle_actions() -> void:
-    if Input.is_action_just_pressed("dash") and _dash_cd <= 0.0:
+    if Input.is_action_just_pressed("dash") and _dash_charges > 0:
         _start_dash()
         return
     if Input.is_action_just_pressed("switch_face") and _switch_cd <= 0.0:
@@ -245,7 +271,9 @@ func _start_dash() -> void:
     _hold_armed = false
     state = State.DASH
     _state_timer = DASH_TIME
-    _dash_cd = DASH_COOLDOWN
+    _dash_charges = maxi(_dash_charges - 1, 0)
+    if _dash_charges < _dash_max_charges and _dash_cd <= 0.0:
+        _dash_cd = DASH_COOLDOWN
     _invuln = maxf(_invuln, DASH_TIME + 0.03)
     velocity.y = 0.0
     Sfx.play("dash", -15.0, randf_range(0.95, 1.05))
@@ -261,7 +289,7 @@ func _tick_obsession(delta: float) -> void:
 
 
 func _scaled_damage(base: float) -> int:
-    return int(round(base * (1.0 + 0.10 * obsession_stacks)))
+    return int(round(base * (1.0 + 0.10 * obsession_stacks) * GameState.damage_mult()))
 
 
 func _switch_face() -> void:
@@ -307,9 +335,11 @@ func _start_light() -> void:
         _spawn_bolt()
     else:
         _attack_kind = "blade"
-        _attack_cd = BLADE_CD
-        _state_timer = BLADE_DURATION
-        _active_t = BLADE_ACTIVE
+        # 赎罪券「快半拍的双刃」：冷却、动作与判定窗口一起加快。
+        var blade_hurry := GameState.blade_speed_mult()
+        _attack_cd = BLADE_CD / blade_hurry
+        _state_timer = BLADE_DURATION / blade_hurry
+        _active_t = BLADE_ACTIVE / blade_hurry
         _swing_t = 0.10
         _swing_radius = BLADE_REACH
         _swing_color = Color(0.92, 0.34, 0.24)
@@ -338,7 +368,7 @@ func _start_heavy() -> void:
         Sfx.play("swing_devout", -9.0, 0.75)
     else:
         _attack_kind = "dual_heavy"
-        _heavy_cd = DUAL_HEAVY_CD
+        _heavy_cd = DUAL_HEAVY_CD / GameState.blade_speed_mult()
         _state_timer = 0.30
         _active_t = 0.10
         _swing_t = 0.24
@@ -450,7 +480,7 @@ func _spawn_bolt() -> void:
     p.kind = Projectile.Kind.BOLT
     p.damage = float(_scaled_damage(BOLT_DAMAGE))
     p.velocity = Vector2(facing * BOLT_SPEED, 0.0)
-    p.life = BOLT_RANGE / BOLT_SPEED
+    p.life = BOLT_RANGE * GameState.staff_range_mult() / BOLT_SPEED
     p.radius = 5.0
     p.pierce = false
     p.source_face = face
@@ -465,7 +495,7 @@ func _fire_beam() -> void:
     p.kind = Projectile.Kind.BEAM
     p.damage = float(_scaled_damage(BEAM_DAMAGE))
     p.velocity = Vector2(facing * BEAM_SPEED, 0.0)
-    p.life = BEAM_RANGE / BEAM_SPEED
+    p.life = BEAM_RANGE * GameState.staff_range_mult() / BEAM_SPEED
     p.radius = 6.0
     p.pierce = true
     p.source_face = face
@@ -776,7 +806,7 @@ func _take_full_hit(amount: int, src_dir: int, _from_pos: Vector2) -> void:
 func _apply_damage(value: int) -> void:
     hp = maxi(hp - value, 0)
     _flash = 0.12
-    EventBus.player_health_changed.emit(hp, MAX_HP)
+    EventBus.player_health_changed.emit(hp, max_hp)
     if hp <= 0:
         state = State.DEAD
         _attack_kind = ""

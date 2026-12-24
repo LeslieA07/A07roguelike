@@ -2,10 +2,10 @@ extends Node2D
 class_name Home
 ## 主页（标题主菜单）：夜色祭坛上的《祭品》。
 ## 键盘：↑/↓ 或 W/S 选择，Enter/空格确认；鼠标：悬停选择、左键点击。
-## 菜单三项：开始朝圣（进入灰盒测试场）/ 操作说明 / 离开祭坛。
+## 菜单三项：开始朝圣（进入祭坛大厅）/ 操作说明 / 离开祭坛。
 ## 彩蛋：左下角有一扇没有标记、没有引导的门，点它 →「你离开了。祭坛还在那里。」
 
-const START_SCENE := "res://scenes/main.tscn"
+const START_SCENE := "res://scenes/hub.tscn"
 const HOME_SCENE := "res://scenes/home.tscn"
 const MENU_LABELS: Array[String] = ["开始朝圣", "操作说明", "离开祭坛"]
 
@@ -29,11 +29,12 @@ const HELP_LINES: Array[String] = [
 	"普攻  鼠标左键 / J    长按左键 = 重击    交互  F    重开  R",
 	"顺面：左键短程杖芒 · 长按斧击 · 右键/K 按住格挡 · E 杖芒贯穿",
 	"逆面：左键双刀 · 长按重斩 · 右键/K 瞬发弹刀 · E 旋刃",
-	"偏执每 2.5 秒 +1 层（上限 5），换面清空并内爆；Esc 返回主页",
+	"偏执每 2.5 秒 +1 层（上限 5），换面清空并内爆；局内 Esc 回大厅",
 ]
 const HELP_NOTE_LINES: Array[String] = [
 	"弹刀可弹近战与飞行物，按空硬直；拼刀双方各掉 4 血",
 	"完美格挡 0.18 秒；弹刀 / 完美格挡成功 +4 祭品并硬直敌人",
+	"大厅：A/D 走动，F 交互，Q 翻面；找老祭司领恩典、小贩买赎罪券",
 ]
 
 enum Phase { IDLE, HELP, FADING_START, FADING_QUIT, DOOR_FADE_OUT, DOOR_TEXT, DOOR_FADE_IN }

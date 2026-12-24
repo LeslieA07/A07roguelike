@@ -95,11 +95,11 @@ class HudCanvas extends Control:
         draw_rect(Rect2(8, 8, 164, 36), Color(0.0, 0.0, 0.0, 0.48))
         draw_rect(Rect2(8, 8, 164, 1), Color(accent.r, accent.g, accent.b, 0.7))
 
-        var hp_ratio := clampf(float(_player.hp) / float(Player.MAX_HP), 0.0, 1.0)
+        var hp_ratio := clampf(float(_player.hp) / float(maxf(_player.max_hp, 1)), 0.0, 1.0)
         draw_rect(Rect2(14, 14, 124, 8), Color(0.15, 0.13, 0.12))
         draw_rect(Rect2(14, 14, 124.0 * hp_ratio, 8), Color(0.86, 0.82, 0.72))
         draw_rect(Rect2(14, 22, 124, 1), Color(accent.r, accent.g, accent.b, 0.55))
-        draw_string(_font, Vector2(143, 22), "%d" % _player.hp, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Color(0.92, 0.88, 0.80))
+        draw_string(_font, Vector2(143, 22), "%d/%d" % [_player.hp, _player.max_hp], HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Color(0.92, 0.88, 0.80))
 
         draw_string(_font, Vector2(14, 38), "偏执", HORIZONTAL_ALIGNMENT_LEFT, -1, 8, Color(0.80, 0.76, 0.70))
         for i in Player.OBSESSION_MAX:

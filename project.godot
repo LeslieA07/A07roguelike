@@ -31,7 +31,6 @@ window/size/viewport_height=270
 window/size/window_width_override=1440
 window/size/window_height_override=810
 window/stretch/mode="viewport"
-window/stretch/aspect="keep"
 
 [input]
 
@@ -92,8 +91,8 @@ restart={
 
 [rendering]
 
+textures/canvas_textures/default_texture_filter=0
 renderer/rendering_method="gl_compatibility"
 renderer/rendering_method.mobile="gl_compatibility"
-textures/canvas_textures/default_texture_filter=0
 environment/defaults/default_clear_color=Color(0.078, 0.071, 0.063, 1)
 2d/snap/snap_2d_transforms_to_pixel=true

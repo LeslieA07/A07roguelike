@@ -35,6 +35,29 @@ func _action_has_key(action: StringName, physical_keycode: int) -> bool:
 
 
 func _run() -> void:
+    # ---------- 备份并清零局外状态：战斗断言不受真实存档里的赎罪券/恩典影响 ----------
+    var save_global := ProjectSettings.globalize_path("user://save.json")
+    var had_save := FileAccess.file_exists(save_global)
+    var save_backup := ""
+    if had_save:
+        save_backup = FileAccess.get_file_as_string(save_global)
+    var door_flag_before := GameState.left_through_door
+    var meta_before := GameState.meta_offering
+    var altar_before := GameState.altar_level
+    var runs_before := GameState.runs_started
+    var endings_before: Array = GameState.endings_seen.duplicate()
+    var upgrades_before: Dictionary = GameState.upgrades.duplicate(true)
+    var blessing_before := GameState.blessing_id
+    GameState.left_through_door = false
+    GameState.meta_offering = 0
+    GameState.altar_level = 0
+    GameState.runs_started = 0
+    GameState.endings_seen = []
+    GameState.upgrades = {}
+    GameState.blessing_id = ""
+    GameState.last_run_kind = ""
+    GameState.last_run_offering = 0
+
     # ---------- 输入映射 ----------
     for action in ["move_left", "move_right", "jump", "dash", "attack", "guard", "skill", "switch_face", "interact", "restart"]:
         _check(InputMap.has_action(action) and not InputMap.action_get_events(action).is_empty(), "输入映射: " + action)
@@ -588,16 +611,7 @@ func _run() -> void:
     home.phase_time = 0.0
     home.fade = 0.0
 
-    # 备份存档与局外字段，主页测试结束后原样还原，避免污染玩家存档。
-    var save_global := ProjectSettings.globalize_path("user://save.json")
-    var had_save := FileAccess.file_exists(save_global)
-    var save_backup := ""
-    if had_save:
-        save_backup = FileAccess.get_file_as_string(save_global)
-    var door_flag_before := GameState.left_through_door
-    var meta_before := GameState.meta_offering
-    var altar_before := GameState.altar_level
-    var runs_before := GameState.runs_started
+    # 存档与局外字段的备份已在 _run() 开头完成；主页测试结束后原样还原，避免污染玩家存档。
     GameState.left_through_door = false
     home._begin_door_leave()
     _check(home.phase == Home.Phase.DOOR_FADE_OUT, "点击暗门进入淡出")
@@ -630,7 +644,6 @@ func _run() -> void:
     _check(GameState.left_through_door == door_flag_before, "主页测试已还原局外状态")
 
     # ---------- 改名迁移：旧存档的 meta_incense（香火）读入为 meta_offering（祭品） ----------
-    var endings_before: Array = GameState.endings_seen.duplicate()
     var legacy_file := FileAccess.open(save_global, FileAccess.WRITE)
     if legacy_file != null:
         legacy_file.store_string('{"meta_incense": 7, "altar_level": 2, "runs_started": 3, "endings_seen": [], "left_through_door": true}')
@@ -653,6 +666,249 @@ func _run() -> void:
         GameState.runs_started = runs_before
         GameState.left_through_door = door_flag_before
         GameState.endings_seen = endings_before
+
+    # 旧存档测试收尾后清空大厅相关局外状态，让大厅测试从干净进度开始；真实存档在最末统一还原。
+    GameState.left_through_door = false
+    GameState.meta_offering = 0
+    GameState.altar_level = 0
+    GameState.runs_started = 0
+    GameState.endings_seen = []
+    GameState.upgrades = {}
+    GameState.blessing_id = ""
+    GameState.last_run_kind = ""
+    GameState.last_run_offering = 0
+
+    # ---------- 大厅：走动、站点与战前准备 ----------
+    _check(Home.START_SCENE == "res://scenes/hub.tscn", "主页「开始朝圣」进入大厅")
+    _check(main.exit_scene() == "res://scenes/hub.tscn", "关卡退出去向是大厅")
+    main.queue_free()
+    await get_tree().process_frame
+    var hub_scene: PackedScene = load("res://scenes/hub.tscn")
+    _check(hub_scene != null, "大厅场景可加载")
+    if hub_scene == null:
+        _finish()
+        return
+    var hub: Hub = hub_scene.instantiate()
+    add_child(hub)
+    await get_tree().process_frame
+    _check(Hub.STATIONS.size() == 5, "大厅有五个站点")
+    _check(hub.mode == Hub.Mode.WALK and is_equal_approx(hub.player_x, Hub.START_X), "进大厅站在中央")
+    _check(hub.near_id == "", "大厅初始不在站点范围内")
+    _check(hub.backdrop != null and hub.avatar != null and hub.overlay != null, "大厅背景 / 小人 / 叠加层已创建")
+    _check(hub.panel_kind == "" and hub.arrived_kind == "" and hub._notice_text == "", "首次进入大厅不显示结算提示")
+
+    # 走动
+    Input.action_press("move_left")
+    hub._process(0.3)
+    Input.action_release("move_left")
+    _check(hub.player_x < Hub.START_X - 20.0, "大厅内可左右走动")
+    _check(is_equal_approx(hub.avatar.position.x, roundf(hub.player_x)) and hub.avatar.moving, "小人跟随位置并播放走路")
+    hub._process(0.05)
+    _check(not hub.avatar.moving, "松开方向键后停下")
+    hub.player_x = 196.0
+    hub._update_near()
+    _check(hub.near_id == "altar" and hub.backdrop.near_id == "altar", "走到祭坛前锁定站点")
+    hub.player_x = 232.0
+    hub._update_near()
+    _check(hub.near_id == "", "离开站点后取消锁定")
+
+    # 翻面
+    var face_before := hub.face
+    hub._flip_face()
+    _check(hub.face != face_before and hub.avatar.face == hub.face, "大厅内 Q 翻面切换小人")
+    hub._flip_face()
+    _check(hub.face == face_before, "再翻一次回到原面")
+
+    # 老祭司：领恩典
+    hub.player_x = 58.0
+    hub._update_near()
+    _check(hub.near_id == "priest", "走到老祭司前")
+    hub._interact()
+    _check(hub.mode == Hub.Mode.PANEL and hub.panel_kind == "priest", "F 打开老祭司面板")
+    var priest_rows: Array = hub.panel_rows()
+    _check(priest_rows.size() == GameState.BLESSINGS.size() + 1 and str(priest_rows[-1]["id"]) == "none", "老祭司面板列出三份恩典与不领")
+    _check(hub.panel_title() == "老祭司 · 领受恩典" and hub.panel_header_right().contains("未领") and hub.panel_blurb().size() == 2, "老祭司面板标题 / 恩典状态 / 台词完整")
+    _check(hub.near_id == "", "打开面板时清空站点锁定")
+    hub._move_panel(1)
+    _check(hub.panel_index == 1, "面板选择可下移")
+    hub._move_panel(-1)
+    _check(hub.panel_index == 0, "面板选择可上移")
+    hub._confirm_panel()
+    _check(GameState.blessing_id == "ember" and hub.mode == Hub.Mode.WALK and hub.panel_kind == "", "选中第一份恩典并关闭面板")
+    _check(GameState.max_hp_bonus() == 20 and hub._toast_text.contains("余烬"), "恩典余烬提高最大生命并弹出反馈")
+    _check(hub.near_id == "priest", "关闭面板后重新锁定站点")
+    # 再开一次选取「不领恩典」清空
+    hub._interact()
+    hub.panel_index = priest_rows.size() - 1
+    hub._confirm_panel()
+    _check(GameState.blessing_id == "" and hub._toast_text.contains("空着手"), "可向老祭司选「不领恩典」清空")
+    hub._interact()
+    hub.panel_index = 0
+    hub._confirm_panel()
+    _check(GameState.blessing_id == "ember", "重新领回余烬")
+
+    # 赎罪券小贩：永久升级
+    hub.player_x = 362.0
+    hub._update_near()
+    _check(hub.near_id == "vendor", "走到赎罪券小贩前")
+    hub._interact()
+    _check(hub.mode == Hub.Mode.PANEL and hub.panel_kind == "vendor", "打开赎罪券面板")
+    var vendor_rows: Array = hub.panel_rows()
+    _check(vendor_rows.size() == 4 and vendor_rows.size() == GameState.UPGRADES.size(), "赎罪券面板列出四张赎罪券")
+    _check(hub.panel_title() == "赎罪券小贩" and hub.panel_header_right().contains("0"), "小贩面板标题与祭品数")
+    hub._confirm_panel()
+    _check(GameState.upgrade_level("ash") == 0 and hub._toast_text.contains("还差 30"), "祭品不够时不能买并提示差额")
+    GameState.meta_offering = 30
+    hub._confirm_panel()
+    _check(GameState.upgrade_level("ash") == 1, "祭品足够时买到赎罪券")
+    _check(GameState.meta_offering == 0 and GameState.altar_level == 1, "买赎罪券扣祭品并让坛位 +1")
+    _check(hub.mode == Hub.Mode.PANEL and hub.backdrop.buy_flash > 0.0, "买完面板保持打开且祭坛闪光")
+    var saved_hub: Variant = JSON.parse_string(FileAccess.get_file_as_string(save_global))
+    var saved_hub_ok := typeof(saved_hub) == TYPE_DICTIONARY
+    if saved_hub_ok:
+        var sd := saved_hub as Dictionary
+        var su: Variant = sd.get("upgrades", {})
+        saved_hub_ok = typeof(su) == TYPE_DICTIONARY and int((su as Dictionary).get("ash", 0)) == 1 and int(sd.get("altar_level", 0)) == 1
+    _check(saved_hub_ok, "赎罪券与坛位写入存档")
+    # 满级不能再买
+    GameState.upgrades["ash"] = GameState.upgrade_max_level("ash")
+    GameState.meta_offering = 999
+    var ash_lv := GameState.upgrade_level("ash")
+    hub._confirm_panel()
+    _check(GameState.upgrade_level("ash") == ash_lv and GameState.meta_offering == 999 and hub._toast_text.contains("到顶"), "满级赎罪券不能再买")
+    # 鼠标点击第二行买到更长的杖，点击面板外关闭
+    var click_pos := hub.panel_row_rect(1).get_center()
+    hub._handle_click(click_pos)
+    _check(GameState.upgrade_level("staff") == 1 and hub.panel_index == 1, "鼠标点击面板行可购买赎罪券")
+    hub._handle_click(Vector2(8.0, 8.0))
+    _check(hub.mode == Hub.Mode.WALK, "点击面板外关闭面板")
+
+    # 祭坛：查看局外进度
+    hub.player_x = 196.0
+    hub._update_near()
+    hub._interact()
+    _check(hub.mode == Hub.Mode.PANEL and hub.panel_kind == "altar", "打开祭坛面板")
+    _check(hub.panel_rows().is_empty() and hub.panel_title() == "祭坛", "祭坛面板只有信息没有选项")
+    var altar_lines: Array = hub.altar_lines()
+    var altar_text := ""
+    for pair in altar_lines:
+        altar_text += str(pair[0]) + str(pair[1])
+    _check(altar_lines.size() >= 5 and altar_text.contains("余烬") and altar_text.contains("多一截香灰"), "祭坛面板列出当前恩典与赎罪券")
+    _check(hub.panel_hint().contains("关闭"), "信息面板提示可关闭")
+    hub._confirm_panel()
+    _check(hub.mode == Hub.Mode.WALK, "祭坛面板确认后关闭")
+
+    # 影子：会说话的站点
+    hub.player_x = 258.0
+    hub._update_near()
+    _check(hub.near_id == "shadow" and hub.backdrop.shadow_attention > 0.5, "靠近影子时影子注视")
+    hub._interact()
+    _check(hub.mode == Hub.Mode.PANEL and hub.panel_kind == "shadow", "凝视影子打开对话")
+    _check(hub.shadow_lines().size() >= 2 and hub.panel_rows().is_empty(), "影子有台词但无可选项")
+    hub._close_panel()
+    _check(hub.mode == Hub.Mode.WALK and hub.near_id == "shadow", "关闭对话回到站点范围")
+
+    # 朝圣之门与回主页的淡出
+    hub.player_x = 434.0
+    hub._update_near()
+    _check(hub.near_id == "gate", "走到朝圣之门")
+    hub._interact()
+    _check(hub.mode == Hub.Mode.FADING_RUN and hub.is_fading() and hub.fade_target_scene() == "res://scenes/main.tscn", "进门淡出去关卡")
+    hub.mode = Hub.Mode.WALK
+    hub._fade_t = 0.0
+    hub.player_x = 434.0
+    hub._update_near()
+    hub._leave_to_home()
+    _check(hub.mode == Hub.Mode.FADING_HOME and hub.fade_target_scene() == "res://scenes/home.tscn", "Esc 淡出回主页")
+    hub.mode = Hub.Mode.WALK
+    hub._fade_t = 0.0
+    hub._update_near()
+    hub.queue_free()
+    await get_tree().process_frame
+
+    # 回大厅：战果提示
+    GameState.last_run_kind = "died"
+    GameState.last_run_offering = 42
+    var hub2: Hub = hub_scene.instantiate()
+    add_child(hub2)
+    await get_tree().process_frame
+    _check(hub2._notice_text.contains("+42") and hub2._notice_timer > 0.0, "死回来时大厅提示祭品入账")
+    _check(GameState.last_run_kind == "" and hub2.arrived_kind == "died", "到账提示只显示一次")
+    _check(hub2.result_text("left", 0).contains("两手空空") and hub2.result_text("cleared", 5).contains("+5"), "结算文案覆盖清空与空手离开")
+    _check(hub2.panel_blurb().is_empty(), "未知面板不产生残留内容")
+    hub2.queue_free()
+    await get_tree().process_frame
+
+    # 局外加成汇总
+    GameState.upgrades = {"ash": 1, "blade": 2, "staff": 2, "breath": 1}
+    GameState.blessing_id = "blaze"
+    _check(is_equal_approx(GameState.staff_range_mult(), 1.3) and is_equal_approx(GameState.blade_speed_mult(), 1.2), "赎罪券射程 / 攻速倍率生效")
+    _check(GameState.extra_dash_charges() == 1 and GameState.max_hp_bonus() == 20, "冲刺次数与生命上限加成")
+    _check(is_equal_approx(GameState.damage_mult(), 1.1), "恩典灼刃提高伤害")
+    GameState.set_blessing("haste")
+    _check(is_equal_approx(GameState.move_speed_mult(), 1.1), "恩典疾行提高移速")
+    GameState.set_blessing("")
+    _check(is_equal_approx(GameState.damage_mult(), 1.0) and is_equal_approx(GameState.move_speed_mult(), 1.0) and GameState.blessing_name() == "未领", "清空恩典后倍率复原")
+
+    # 带着赎罪券与恩典重新进入关卡
+    GameState.upgrades = {"ash": 1, "blade": 2, "staff": 2, "breath": 1}
+    GameState.blessing_id = "ember"
+    var main2: Node = scene.instantiate()
+    add_child(main2)
+    await _wait_physics(30)
+    var p2: Player = get_tree().get_first_node_in_group("player")
+    _check(p2 != null and p2 != player, "带着赎罪券重新进入关卡")
+    if p2 != null:
+        _check(p2.max_hp == 140 and p2.hp == 140, "余烬 + 多一截香灰使开局 140 血")
+        _check(p2.dash_charges() == 2 and p2.max_dash_charges() == 2, "第二口气多一次冲刺")
+        p2._start_dash()
+        p2._start_dash()
+        _check(p2.dash_charges() == 0, "两次冲刺耗尽充能")
+        p2._physics_process(Player.DASH_COOLDOWN + 0.01)
+        _check(p2.dash_charges() == 1, "冲刺充能按冷却逐次恢复（第一次）")
+        p2._physics_process(Player.DASH_COOLDOWN + 0.01)
+        _check(p2.dash_charges() == 2, "冲刺充能按冷却逐次恢复（第二次）")
+        _check(p2._scaled_damage(10.0) == 10, "无偏执无灼刃时伤害 10 → 10")
+        p2.face = Player.Face.DEVOUT
+        p2._start_light()
+        await _wait_physics(1)
+        var bolts2 := get_tree().get_nodes_in_group("projectiles")
+        var bolt2: Projectile = null
+        for node in bolts2:
+            if node is Projectile and (node as Projectile).kind == Projectile.Kind.BOLT:
+                bolt2 = node as Projectile
+        var expected_range := Player.BOLT_RANGE * GameState.staff_range_mult()
+        var bolt_range := bolt2.life * absf(bolt2.velocity.x) if bolt2 != null else -1.0
+        _check(bolt2 != null and absf(bolt_range - expected_range) <= Player.BOLT_SPEED / 30.0, "更长的杖让杖芒射程 +30%")
+        p2.face = Player.Face.DEFIANT
+        p2._attack_cd = 0.0
+        p2._heavy_cd = 0.0
+        p2._start_light()
+        _check(p2._attack_cd < Player.BLADE_CD and is_equal_approx(p2._attack_cd, Player.BLADE_CD / 1.2), "快半拍的双刃让逆面攻速 +20%")
+    GameState.blessing_id = "blaze"
+    if p2 != null:
+        _check(p2._scaled_damage(10.0) == 11, "恩典灼刃让伤害 10 → 11")
+    main2.queue_free()
+    await get_tree().process_frame
+
+    # ---------- 还原真实存档与局外状态 ----------
+    GameState.left_through_door = door_flag_before
+    GameState.meta_offering = meta_before
+    GameState.altar_level = altar_before
+    GameState.runs_started = runs_before
+    GameState.endings_seen = endings_before
+    GameState.upgrades = upgrades_before
+    GameState.blessing_id = blessing_before
+    GameState.last_run_kind = ""
+    GameState.last_run_offering = 0
+    if had_save:
+        var restore_final := FileAccess.open(save_global, FileAccess.WRITE)
+        if restore_final != null:
+            restore_final.store_string(save_backup)
+            restore_final.close()
+    else:
+        DirAccess.remove_absolute(save_global)
+    _check(GameState.upgrades == upgrades_before and GameState.blessing_id == blessing_before, "测试已还原局外状态")
 
     # 等主页测试触发的占位音效播完再退出（offering 约 0.9s），避免退出时报告资源泄漏。
     await get_tree().create_timer(1.2, true, false, true).timeout
