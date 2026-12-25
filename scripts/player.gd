@@ -100,6 +100,21 @@ const SPIN_RECOIL_SPEED := 85.0
 const SPIN_RECOIL_DECEL := 520.0
 const SPIN_RECOIL_TIME := 0.12
 
+# —— v0.4 局内成长道具（第一章发放；效果纯被动）——
+const XIANGWU_RADIUS := 56.0
+const XIANGWU_DAMAGE := 12.0
+const XIANGWU_KNOCKBACK := 90.0
+const XUEYONG_TIME := 3.0
+const XUEYONG_RADIUS := 40.0
+const XUEYONG_DAMAGE := 10.0
+const XUEYONG_KNOCKBACK := 120.0
+const FENGGUANG_CD := 3.0
+const QIANGPAI_CD := 3.0
+const DAICHANG_CD := 4.0
+const DAICHANG_STACKS := 3
+const DAICHANG_COST := 2
+const TONGTAN_RADIUS_MULT := 1.4
+
 var face: int = Face.DEVOUT
 var state: int = State.NORMAL
 var facing: int = 1
@@ -157,6 +172,17 @@ var _muzzle_t := 0.0
 var _jitter := Vector2.ZERO
 var _trail_points: Array[Vector2] = []
 var _trail_ages: Array[float] = []
+var _xiangwu_ready := false
+var _xiangwu_pending := false
+var _xueyong_t := 0.0
+var _xueyong_pending := false
+var _light_extras_done := false
+var _fenguang_cd := 0.0
+var _beam_cast_serial := 0
+var _beam_cast_id := 0
+var _beam_hit_ids: Dictionary = {}
+var _qiangpai_cd := 0.0
+var _daichang_cd := 0.0
 
 
 func _ready() -> void:
@@ -247,6 +273,38 @@ func is_empowered_attack() -> bool:
     return _attack_empowered
 
 
+func reset_for_room(pos: Vector2) -> void:
+    ## 第一章切房：清掉上一间残留的招式/位移/连段状态，保留生命、偏执层数与局内道具。
+    position = pos
+    velocity = Vector2.ZERO
+    state = State.NORMAL
+    _state_timer = 0.0
+    _cancel_charge()
+    _attack_kind = ""
+    _active_t = 0.0
+    _attack_cd = 0.0
+    _heavy_cd = 0.0
+    _swing_t = 0.0
+    _burst_t = 0.0
+    _spin_t = 0.0
+    _clash_lock = 0.0
+    _empowered_light = false
+    _attack_empowered = false
+    _lunge_left = 0.0
+    _recoil_t = 0.0
+    _muzzle_t = 0.0
+    _spin_shock_t = 0.0
+    _hold_armed = false
+    _hold_consumed = false
+    _hold_time = 0.0
+    _trail_points.clear()
+    _trail_ages.clear()
+    _light_extras_done = false
+    _xiangwu_pending = false
+    _xueyong_pending = false
+    _invuln = maxf(_invuln, 0.8)
+
+
 func _physics_process(delta: float) -> void:
     _anim_t += delta
     _attack_cd = maxf(_attack_cd - delta, 0.0)
@@ -273,6 +331,10 @@ func _physics_process(delta: float) -> void:
     _recoil_t = maxf(_recoil_t - delta, 0.0)
     _muzzle_t = maxf(_muzzle_t - delta, 0.0)
     _spin_shock_t = maxf(_spin_shock_t - delta, 0.0)
+    _xueyong_t = maxf(_xueyong_t - delta, 0.0)
+    _fenguang_cd = maxf(_fenguang_cd - delta, 0.0)
+    _qiangpai_cd = maxf(_qiangpai_cd - delta, 0.0)
+    _daichang_cd = maxf(_daichang_cd - delta, 0.0)
 
     if state == State.DEAD:
         velocity.x = move_toward(velocity.x, 0.0, 800.0 * delta)
@@ -480,7 +542,7 @@ func _tick_obsession(delta: float) -> void:
 
 
 func _scaled_damage(base: float) -> int:
-    return int(round(base * (1.0 + 0.10 * obsession_stacks) * GameState.damage_mult()))
+    return int(round(base * (1.0 + 0.10 * obsession_stacks) * GameState.damage_mult() * GameState.fire_damage_mult()))
 
 
 func _switch_face() -> void:
@@ -505,12 +567,15 @@ func _switch_face() -> void:
     EventBus.face_changed.emit(face)
     EventBus.obsession_changed.emit(0, OBSESSION_MAX)
 
-    _burst_radius = 34.0 + 6.0 * stacks
+    var tongtan := GameState.has_item("tongtan")
+    _burst_radius = (34.0 + 6.0 * stacks) * (TONGTAN_RADIUS_MULT if tongtan else 1.0)
     _burst_t = 0.22
     Sfx.play("burst", -5.0, randf_range(0.96, 1.04))
     Juice.shake(2.5, 0.14)
     Juice.ui_shake(1.8, 0.12)
-    GameState.add_offering(face, 2 + stacks)
+    # 「同坛」：内爆范围 +40%，代价是不再获得祭品。
+    if not tongtan:
+        GameState.add_offering(face, 2 + stacks)
     var hits := _hit_enemies_radius(_burst_radius, 6.0 + 6.0 * stacks, 150.0)
     if hits > 0:
         _hit_feedback(0.055, 3.0)
@@ -532,6 +597,16 @@ func _start_light() -> void:
     _spin_t = 0.0
     state = State.ATTACK
     velocity.x *= 0.3
+    # 普攻附带的道具效果在这里兑现一次；重击 / 技能不消耗它们。
+    _xiangwu_pending = false
+    _xueyong_pending = false
+    _light_extras_done = false
+    if GameState.has_item("xiangwu") and _xiangwu_ready:
+        _xiangwu_ready = false
+        _xiangwu_pending = true
+    if face == Face.DEFIANT and _xueyong_t > 0.0 and GameState.has_item("xueyong"):
+        _xueyong_t = 0.0
+        _xueyong_pending = true
     if face == Face.DEVOUT:
         _attack_kind = "axe_light"
         _attack_cd = AXE_LIGHT_CD
@@ -625,7 +700,7 @@ func _start_skill() -> void:
     _recoil_t = 0.0
     _muzzle_t = 0.0
     _spin_shock_t = 0.0
-    _skill_cd = SKILL_COOLDOWN
+    _skill_cd = SKILL_COOLDOWN * GameState.fire_cooldown_mult()
     _hold_armed = false
     _attack_kind = ""
     _hit_ids.clear()
@@ -690,6 +765,7 @@ func _process_attack(delta: float) -> void:
                     _empowered_shake_done = true
                     Juice.shake(4.2, 0.22)
                     Juice.ui_shake(3.8, 0.22)
+                _detonate_light_extras()
                 _scan_blade_light()
                 if state != State.ATTACK:
                     return
@@ -753,6 +829,10 @@ func _fire_beam() -> void:
     p.source_face = face
     p.knockback = 90.0
     p.stagger = BEAM_STAGGER
+    _beam_cast_serial += 1
+    _beam_cast_id = _beam_cast_serial
+    _beam_hit_ids.clear()
+    p.cast_id = _beam_cast_id
     get_parent().add_child(p)
     p.global_position = global_position + Vector2(facing * 20.0, -10.0)
     # 杖芒出手：施法者被向后推一小段，屏幕与 HUD 同时吃到后坐力。
@@ -766,6 +846,8 @@ func _fire_beam() -> void:
 
 
 func _scan_blade_light() -> void:
+    # 香雾 / 血涌的追加伤害绑定「下一次普攻」：逆面轻击同样要在这里兑现一次。
+    _detonate_light_extras()
     var dmg := _scaled_damage(EMPOWERED_BLADE_DAMAGE if _attack_empowered else BLADE_DAMAGE)
     var reach := EMPOWERED_BLADE_REACH if _attack_empowered else BLADE_REACH
     var half_height := 30.0 if _attack_empowered else 28.0
@@ -835,11 +917,33 @@ func _scan_dual_heavy() -> void:
         Sfx.play("hit", -4.0, 0.86)
 
 
+func _detonate_light_extras() -> void:
+    ## 普攻附带的道具追加伤害：每次普攻最多结算一次（重击 / 技能不走这里）。
+    if _light_extras_done:
+        return
+    _light_extras_done = true
+    if _xiangwu_pending:
+        _xiangwu_pending = false
+        _burst_radius = XIANGWU_RADIUS
+        _burst_t = 0.16
+        Sfx.play("burst", -9.0, 1.18)
+        _hit_enemies_radius(XIANGWU_RADIUS, XIANGWU_DAMAGE, XIANGWU_KNOCKBACK)
+        _spawn_text("香雾", global_position + Vector2(0.0, -40.0), Color(0.96, 0.90, 0.72))
+    if _xueyong_pending:
+        _xueyong_pending = false
+        _burst_radius = XUEYONG_RADIUS
+        _burst_t = 0.16
+        Sfx.play("burst", -8.0, 0.88)
+        _hit_enemies_radius(XUEYONG_RADIUS, XUEYONG_DAMAGE, XUEYONG_KNOCKBACK)
+        _spawn_text("血涌!", global_position + Vector2(0.0, -40.0), Color(0.96, 0.44, 0.34))
+
+
 func _do_axe_light_hit() -> void:
     _swing_t = 0.11
     _swing_radius = AXE_LIGHT_REACH
     _swing_color = Color(1.0, 0.84, 0.42)
     var hits := _hit_enemies_front(AXE_LIGHT_REACH, AXE_LIGHT_DAMAGE, AXE_LIGHT_KNOCKBACK, 32.0)
+    _detonate_light_extras()
     if hits > 0:
         _hit_feedback(0.045, 2.5)
         Sfx.play("hit", -5.0, randf_range(1.02, 1.12))
@@ -871,6 +975,7 @@ func _do_spin_hit() -> void:
     velocity.x = -facing * SPIN_RECOIL_SPEED
     Juice.shake(4.4, 0.20)
     Juice.ui_shake(3.8, 0.22)
+    var targets: Array[Node] = []
     for node in get_tree().get_nodes_in_group("enemies"):
         if not is_instance_valid(node):
             continue
@@ -882,7 +987,18 @@ func _do_spin_hit() -> void:
         var diff := enemy.global_position - global_position
         if diff.length() > SPIN_RADIUS:
             continue
-        var dir := 1 if diff.x >= 0.0 else -1
+        targets.append(node)
+    if not targets.is_empty():
+        # 旋刃只要转中敌人就算「打出效果」：在结算伤害（可能进结算面板）之前记火力。
+        GameState.on_skill_effect()
+    for node in targets:
+        if not is_instance_valid(node):
+            continue
+        var target := node as Node2D
+        if target == null or (node.has_method("is_dead") and node.is_dead()):
+            continue
+        var target_diff := target.global_position - global_position
+        var dir := 1 if target_diff.x >= 0.0 else -1
         if node.has_method("take_damage"):
             node.take_damage(dmg, dir, SPIN_KNOCKBACK, face)
             hits += 1
@@ -928,7 +1044,14 @@ func resolve_clash(enemy: Node) -> void:
     _swing_t = 0.0
     _attack_kind = ""
     _hold_armed = false
-    _apply_damage(CLASH_SELF_DAMAGE)
+    var qiangpai_triggered := false
+    if GameState.has_item("qiangpai") and _qiangpai_cd <= 0.0:
+        # 「抢拍」：拼刀不掉血，并立刻刷新 E 的冷却；之后 3 秒内不再触发（照常受伤）。
+        _qiangpai_cd = QIANGPAI_CD
+        _skill_cd = 0.0
+        qiangpai_triggered = true
+    else:
+        _apply_damage(CLASH_SELF_DAMAGE)
     if enemy.has_method("on_clash"):
         enemy.on_clash(global_position)
     if state == State.DEAD:
@@ -944,6 +1067,8 @@ func resolve_clash(enemy: Node) -> void:
     Juice.ui_shake(3.2, 0.20)
     Sfx.play("parry", -2.0, 0.80)
     _spawn_text("拼刀!", global_position + Vector2(0.0, -36.0), Color(1.0, 0.86, 0.52))
+    if qiangpai_triggered:
+        _spawn_text("抢拍!", global_position + Vector2(0.0, -50.0), Color(1.0, 0.72, 0.48))
 
 
 func _hit_enemies_front(reach: float, base_damage: float, knockback: float, half_height: float) -> int:
@@ -993,6 +1118,34 @@ func _hit_enemies_radius(radius: float, base_damage: float, knockback: float) ->
 func _hit_feedback(stop_seconds: float, shake_strength: float) -> void:
     Juice.hitstop(stop_seconds)
     Juice.shake(shake_strength, 0.14)
+
+
+func on_enemy_killed(kill_face: int) -> void:
+    ## 敌人死亡时由 DummyEnemy 通知；「血涌」只认逆面造成的击杀。
+    if kill_face == Face.DEFIANT and state != State.DEAD and GameState.has_item("xueyong"):
+        _xueyong_t = XUEYONG_TIME
+
+
+func on_beam_hit(projectile: Projectile, enemy: Node) -> void:
+    ## 每次施放的杖芒共享 cast_id；同一敌人在同一次施放里只计一次命中。
+    if projectile == null or projectile.kind != Projectile.Kind.BEAM or projectile.team != Projectile.Team.PLAYER:
+        return
+    if projectile.cast_id != _beam_cast_id or _beam_cast_id <= 0:
+        return
+    if enemy == null or not is_instance_valid(enemy):
+        return
+    var id := enemy.get_instance_id()
+    if _beam_hit_ids.has(id):
+        return
+    _beam_hit_ids[id] = true
+    if _beam_hit_ids.size() == 1:
+        GameState.on_skill_effect()
+    if _beam_hit_ids.size() >= 2 and GameState.has_item("fenguang") and _fenguang_cd <= 0.0:
+        _fenguang_cd = FENGGUANG_CD
+        _skill_cd = 0.0
+        _spawn_text("分光!", global_position + Vector2(0.0, -44.0), Color(1.0, 0.92, 0.62))
+        Juice.ui_shake(2.2, 0.14)
+        Sfx.play("charge_ready", -6.0, 1.3)
 
 
 func _spawn_text(text: String, pos: Vector2, color: Color) -> void:
@@ -1070,13 +1223,33 @@ func _parry_success(at_pos: Vector2, label: String) -> void:
     Juice.ui_shake(2.4, 0.16)
     Sfx.play("parry", -3.0, randf_range(0.97, 1.05))
     GameState.add_offering(face, OFFERING_PARRY)
+    GameState.on_parry_success()
+    if GameState.has_item("xiangwu") and state != State.DEAD:
+        _xiangwu_ready = true
     _spawn_text(label, global_position + Vector2(0.0, -36.0), Color(1.0, 0.88, 0.55))
     # at_pos 仅用于锚定特效位置，飘字固定在头顶
     if at_pos.x == -999999.0:
         pass
 
 
+func _try_daichang_consume() -> bool:
+    ## 「代偿」：偏执不少于 3 层时消耗 2 层抵消这次伤害；4 秒内最多一次。
+    if state == State.DEAD or _daichang_cd > 0.0 or obsession_stacks < DAICHANG_STACKS or not GameState.has_item("daichang"):
+        return false
+    _daichang_cd = DAICHANG_CD
+    obsession_stacks = maxi(obsession_stacks - DAICHANG_COST, 0)
+    EventBus.obsession_changed.emit(obsession_stacks, OBSESSION_MAX)
+    _invuln = maxf(_invuln, 0.30)
+    _flash = 0.10
+    Juice.ui_shake(2.6, 0.16)
+    Sfx.play("parry", -7.0, 0.70)
+    _spawn_text("代偿!", global_position + Vector2(0.0, -38.0), Color(0.80, 0.86, 0.96))
+    return true
+
+
 func _take_full_hit(amount: int, src_dir: int, _from_pos: Vector2) -> void:
+    if _try_daichang_consume():
+        return
     var scaled := int(ceil(amount * (1.0 + 0.08 * obsession_stacks)))
     _cancel_charge()
     _attack_empowered = false
@@ -1104,6 +1277,8 @@ func _take_full_hit(amount: int, src_dir: int, _from_pos: Vector2) -> void:
 
 
 func _apply_damage(value: int) -> void:
+    if value > 0 and _try_daichang_consume():
+        return
     hp = maxi(hp - value, 0)
     _flash = 0.12
     EventBus.player_health_changed.emit(hp, max_hp)
@@ -1114,6 +1289,10 @@ func _apply_damage(value: int) -> void:
         _empowered_light = false
         _attack_empowered = false
         _lunge_left = 0.0
+        _xiangwu_ready = false
+        _xiangwu_pending = false
+        _xueyong_t = 0.0
+        _xueyong_pending = false
         _trail_points.clear()
         _trail_ages.clear()
         velocity = Vector2(-facing * 70.0, -130.0)

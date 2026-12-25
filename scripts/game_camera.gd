@@ -12,6 +12,11 @@ var _shake_end_ms := 0
 var _shake_total_ms := 1
 var _shake_strength := 0.0
 var _shake_serial := 0
+## 第一章：横向滚动跟随。灰盒房不调用 follow_target，保持固定 480×270 取景。
+var _follow_enabled := false
+var _follow_target: Node2D
+var _follow_min_x := 240.0
+var _follow_max_x := 240.0
 
 
 func _ready() -> void:
@@ -38,6 +43,24 @@ func is_shaking() -> bool:
 	return Time.get_ticks_msec() < _shake_end_ms
 
 
+func follow_target(target: Node2D, room_width: float) -> void:
+	_follow_enabled = target != null
+	_follow_target = target
+	_follow_min_x = 240.0
+	_follow_max_x = maxf(room_width - 240.0, 240.0)
+	snap_to_follow()
+
+
+func snap_to_follow() -> void:
+	if not _follow_enabled or _follow_target == null or not is_instance_valid(_follow_target):
+		return
+	position = Vector2(roundf(clampf(_follow_target.global_position.x, _follow_min_x, _follow_max_x)), BASE_POSITION.y)
+
+
+func follow_enabled() -> bool:
+	return _follow_enabled
+
+
 func _shake_envelope(now: int) -> float:
 	if now >= _shake_end_ms:
 		return 0.0
@@ -47,6 +70,8 @@ func _shake_envelope(now: int) -> float:
 
 func _process(_delta: float) -> void:
 	var now := Time.get_ticks_msec()
+	if _follow_enabled and _follow_target != null and is_instance_valid(_follow_target):
+		position = Vector2(roundf(clampf(_follow_target.global_position.x, _follow_min_x, _follow_max_x)), BASE_POSITION.y)
 	var remaining := _shake_end_ms - now
 	if remaining <= 0:
 		offset = Vector2.ZERO

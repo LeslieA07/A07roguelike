@@ -20,10 +20,13 @@ var source_face := 0
 var knockback := 60.0
 var stagger := 0.0
 var _hit: Dictionary = {}
+## 同一次顺面 E 杖芒共享的施放编号；章节的「分光」按它区分每次施放。
+var cast_id := -1
 
 
 func _ready() -> void:
     add_to_group("projectiles")
+    process_mode = Node.PROCESS_MODE_PAUSABLE
     z_index = 4
     queue_redraw()
 
@@ -31,7 +34,15 @@ func _ready() -> void:
 func _physics_process(delta: float) -> void:
     global_position += velocity * delta
     life -= delta
-    if life <= 0.0 or global_position.x < -24.0 or global_position.x > 504.0 or global_position.y < -24.0 or global_position.y > 294.0:
+    # 出界按当前镜头视野判定（章节房间横向滚动，世界坐标远宽于 480）。
+    var view_left := -24.0
+    var view_right := 504.0
+    var cam := get_viewport().get_camera_2d()
+    if cam != null:
+        var center_x := cam.get_screen_center_position().x
+        view_left = center_x - 240.0 - 24.0
+        view_right = center_x + 240.0 + 24.0
+    if life <= 0.0 or global_position.x < view_left or global_position.x > view_right or global_position.y < -24.0 or global_position.y > 294.0:
         queue_free()
         return
     if team == Team.PLAYER:
@@ -60,6 +71,10 @@ func _tick_player_side() -> void:
         _hit[node.get_instance_id()] = true
         var dir := 1 if velocity.x >= 0.0 else -1
         node.take_damage(int(round(damage)), dir, knockback, source_face)
+        if kind == Kind.BEAM:
+            var owner_player: Node = get_tree().get_first_node_in_group("player")
+            if owner_player != null and owner_player.has_method("on_beam_hit"):
+                owner_player.on_beam_hit(self, node)
         if stagger > 0.0 and node.has_method("stagger") and not (node.has_method("is_dead") and node.is_dead()):
             node.stagger(stagger)
         Sfx.play("hit", -6.0, 0.84)
@@ -99,6 +114,7 @@ func reflect(new_face: int) -> void:
     source_face = new_face
     life = maxf(life, 0.9)
     pierce = false
+    cast_id = -1
     _hit.clear()
     queue_redraw()
 

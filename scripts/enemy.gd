@@ -9,6 +9,7 @@ const CAST_WINDUP := 0.50
 const STRIKE_WINDOW := 0.08
 const CLASH_DAMAGE := 4
 const RESUME_GRACE := 0.45
+const FALL_OUT_Y := 300.0
 
 var hp := 30
 var max_hp := 30
@@ -22,6 +23,11 @@ var ranged := false
 var projectile_speed := 150.0
 ## true = 测试定身：不移动、不蓄力、不出手，但仍可被玩家命中。
 var ai_frozen := false
+## 第一章：这只怪允许活动的横向范围（站在地面时生效，防止自己走下平台）。
+var patrol_min_x := -1000000000.0
+var patrol_max_x := 1000000000.0
+## 精英房里的金色标记：只影响表现，数值由章节生成时的覆盖决定。
+var elite := false
 
 var facing := -1
 var dead := false
@@ -33,6 +39,7 @@ var _strike_done := true
 var _stagger_t := 0.0
 var _flash_t := 0.0
 var _player: Player
+var _last_hit_face := 0
 
 
 func _ready() -> void:
@@ -58,6 +65,11 @@ func _physics_process(delta: float) -> void:
     _attack_cd = maxf(_attack_cd - delta, 0.0)
     _stagger_t = maxf(_stagger_t - delta, 0.0)
     _flash_t = maxf(_flash_t - delta, 0.0)
+
+    if global_position.y > FALL_OUT_Y:
+        # 被击退掉进坑里：按上一次命中者的面结算击杀（给祭品、算清场、计火力）。
+        _die(true, _last_hit_face)
+        return
 
     if ai_frozen:
         _cancel_attack()
@@ -124,9 +136,9 @@ func _physics_process(delta: float) -> void:
         facing = 1 if to_player > 0.0 else -1
         if ranged:
             if adx < 92.0:
-                velocity.x = -facing * speed
+                velocity.x = _steer_x(-facing * speed)
             elif adx > 156.0:
-                velocity.x = facing * speed
+                velocity.x = _steer_x(facing * speed)
             else:
                 velocity.x = move_toward(velocity.x, 0.0, 600.0 * delta)
             if _attack_cd <= 0.0 and adx < 250.0:
@@ -136,7 +148,7 @@ func _physics_process(delta: float) -> void:
                 Sfx.play("warn", -14.0, 1.15)
         else:
             if adx > attack_range:
-                velocity.x = facing * speed
+                velocity.x = _steer_x(facing * speed)
             elif _attack_cd <= 0.0:
                 velocity.x = 0.0
                 _windup = WINDUP_TIME
@@ -149,6 +161,16 @@ func _physics_process(delta: float) -> void:
 
     move_and_slide()
     queue_redraw()
+
+
+func _steer_x(want: float) -> float:
+    if not is_on_floor():
+        return want
+    if want < 0.0 and global_position.x <= patrol_min_x + 1.0:
+        return 0.0
+    if want > 0.0 and global_position.x >= patrol_max_x - 1.0:
+        return 0.0
+    return want
 
 
 func _fire_projectile() -> void:
@@ -226,6 +248,7 @@ func on_clash(from_pos: Vector2) -> void:
 func take_damage(amount: int, dir: int, knockback: float, face: int) -> void:
     if dead:
         return
+    _last_hit_face = face
     hp -= amount
     _flash_t = 0.1
     GameState.add_offering(face, 1)
@@ -245,6 +268,11 @@ func _die(award_offering: bool, face: int) -> void:
     dead = true
     if award_offering:
         GameState.add_offering(face, 5)
+        # v0.4：击杀是火力全开的来源；逆面击杀同时给「血涌」开 3 秒窗口。
+        GameState.on_enemy_killed(face)
+        var killer: Node = get_tree().get_first_node_in_group("player")
+        if killer != null and killer.has_method("on_enemy_killed"):
+            killer.on_enemy_killed(face)
     Sfx.play("enemy_die", -4.0, randf_range(0.95, 1.05))
     EventBus.enemy_died.emit(global_position)
     queue_free()
@@ -288,6 +316,13 @@ func _draw() -> void:
         draw_line(Vector2(facing * 9.0, -14.0), Vector2(facing * 9.0, 14.0), Color(0.55, 0.45, 0.62), 2.0)
         draw_circle(Vector2(facing * 9.0, -15.0), 2.5, Color(0.88, 0.62, 0.90))
     draw_rect(Rect2(facing * 2 - 3, -20, 2, 2), Color(1.0, 0.85, 0.4))
+    if elite:
+        var trim := Color(0.95, 0.76, 0.34, 0.92)
+        draw_rect(Rect2(-7, -15, 14, 30), Color(0.95, 0.76, 0.34, 0.50), false, 1.0)
+        draw_rect(Rect2(-8, -30, 16, 2), trim)
+        draw_rect(Rect2(-8, -33, 2, 3), trim)
+        draw_rect(Rect2(-1, -35, 2, 5), trim)
+        draw_rect(Rect2(6, -33, 2, 3), trim)
 
     if _windup >= 0.0:
         var warn := Color(1.0, 0.42, 0.30, 0.9)
@@ -308,4 +343,4 @@ func _draw() -> void:
 
     var ratio := clampf(float(hp) / float(max_hp), 0.0, 1.0)
     draw_rect(Rect2(-12, -38, 24, 3), Color(0.0, 0.0, 0.0, 0.6))
-    draw_rect(Rect2(-12, -38, 24.0 * ratio, 3), Color(0.80, 0.30, 0.22))
+    draw_rect(Rect2(-12, -38, 24.0 * ratio, 3), Color(0.93, 0.72, 0.32) if elite else Color(0.80, 0.30, 0.22))

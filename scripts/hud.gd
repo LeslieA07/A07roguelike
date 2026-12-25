@@ -5,7 +5,7 @@ class_name GrayboxHud
 ## 右上角的蓄力条显示顺面段数 / 逆面强化待发。
 ## 整组 HUD 像挂在同一副弹簧支架上：受击 / 重击时先向内一沉再回弹；玩家起跳时血条向上弹起，落地时向下轻压。
 ## 血条另有受击延迟残血与短暂亮边，反馈节奏参考《守望先锋》的惯性 HUD，而不是逐帧随机乱跳。
-## 每满 100 祭品触发全屏「献祭」短闪与提示；局末/重开提示显示在横幅里。
+## v0.4：祭品满百不再打断战斗；顶部中间改为「火力全开」蓄热槽（满 100 自动触发时的全屏短闪也走这里）。
 
 
 func _ready() -> void:
@@ -19,6 +19,7 @@ class Floater:
 
 class HudCanvas extends Control:
     const OFFERING_FLASH_TIME := 1.3
+    const FIRE_FLASH_TIME := 1.15
     const FLOAT_LIFE := 0.9
     const CHARGE_UI_FADE_SPEED := 9.0
     const HP_LAG_HOLD := 0.32
@@ -103,6 +104,9 @@ class HudCanvas extends Control:
     var _hp_lag_hold := 0.0
     var _hp_flash := 0.0
     var _bots_passive := false
+    var _fire_flash_timer := 0.0
+    ## 章节里没有「假人定身」测试开关，隐藏顶部中间那块提示。
+    var show_bots_chip := true
 
     func _ready() -> void:
         size = Vector2(480, 270)
@@ -114,7 +118,7 @@ class HudCanvas extends Control:
         _charge_spring = UiSpring.new(150.0, 12.2, 7.0)
         _shown_total = GameState.offering_total
         EventBus.run_event.connect(_on_run_event)
-        EventBus.altar_offering.connect(_on_altar_offering)
+        EventBus.fire_triggered.connect(_on_fire_triggered)
         EventBus.offering_changed.connect(_on_offering_changed)
         EventBus.bots_passive_changed.connect(_on_bots_passive_changed)
         Juice.ui_shake_requested.connect(_on_ui_shake)
@@ -187,12 +191,33 @@ class HudCanvas extends Control:
             "progress": _charge_view_progress,
         }
 
+    func fire_gauge_view() -> Dictionary:
+        return {
+            "value": GameState.fire_gauge,
+            "active": GameState.is_fire_active(),
+            "remaining": GameState.fire_time_left,
+            "lockout": GameState.fire_lockout,
+            "rect": _fire_panel_rect(),
+        }
+
+    func fire_flash_active() -> bool:
+        return _fire_flash_timer > 0.0
+
+    func spirit_media_text() -> String:
+        return "灵媒 × %d" % GameState.spirit_media
+
     func _on_run_event(text: String) -> void:
+        # 火力全开的大号提示还在屏幕上时不叠普通横幅（例如满槽击杀清场后紧接着关闭奖励面板）。
+        if _fire_flash_timer > 0.0:
+            return
         _banner = text
         _banner_timer = 8.0
 
-    func _on_altar_offering(_total: int) -> void:
-        _offering_timer = OFFERING_FLASH_TIME
+    func _on_fire_triggered() -> void:
+        _fire_flash_timer = FIRE_FLASH_TIME
+        # 大号「火力全开」有自己的横幅；此刻若还有清场/请灵提示，两者会叠成两层字。
+        _banner_timer = 0.0
+        queue_redraw()
 
     func _on_offering_changed(total: int, _devout: int, _defiant: int) -> void:
         if total > _shown_total:
@@ -239,6 +264,7 @@ class HudCanvas extends Control:
         _charge_ui_alpha = move_toward(_charge_ui_alpha, 1.0 if showing_charge else 0.0, real_delta * CHARGE_UI_FADE_SPEED)
         _banner_timer = maxf(_banner_timer - delta, 0.0)
         _offering_timer = maxf(_offering_timer - delta, 0.0)
+        _fire_flash_timer = maxf(_fire_flash_timer - real_delta, 0.0)
         var i := _floaters.size() - 1
         while i >= 0:
             _floaters[i].t += delta
@@ -330,20 +356,21 @@ class HudCanvas extends Control:
             _draw_floaters()
             draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
+        _draw_fire_gauge()
         _draw_bots_status()
 
         if _banner_timer > 0.0 and _banner != "":
             draw_rect(Rect2(0, 104, 480, 34), Color(0.0, 0.0, 0.0, 0.72))
             draw_string(_font, Vector2(0, 126), _banner, HORIZONTAL_ALIGNMENT_CENTER, 480, 11, Color(0.98, 0.93, 0.82))
 
-        # 献祭：每满 100 祭品的全屏短闪
-        if _offering_timer > 0.0:
-            var alpha := clampf(_offering_timer / OFFERING_FLASH_TIME, 0.0, 1.0)
-            draw_rect(Rect2(0, 0, 480, 270), Color(0.95, 0.75, 0.30, 0.12 * alpha))
-            draw_rect(Rect2(0, 0, 480, 3), Color(1.0, 0.86, 0.50, 0.8 * alpha))
-            draw_rect(Rect2(0, 267, 480, 3), Color(1.0, 0.86, 0.50, 0.8 * alpha))
-            draw_string(_font, Vector2(0, 154), "献  祭", HORIZONTAL_ALIGNMENT_CENTER, 480, 30, Color(1.0, 0.90, 0.60, alpha))
-            draw_string(_font, Vector2(0, 174), "祭品满百 · 全场一滞", HORIZONTAL_ALIGNMENT_CENTER, 480, 10, Color(1.0, 0.92, 0.72, 0.9 * alpha))
+        # 火力全开：槽满自动触发时的全屏短闪（只是表现，不再让时间变慢，也不硬控敌人）
+        if _fire_flash_timer > 0.0:
+            var alpha := clampf(_fire_flash_timer / FIRE_FLASH_TIME, 0.0, 1.0)
+            draw_rect(Rect2(0, 0, 480, 270), Color(1.0, 0.55, 0.18, 0.14 * alpha))
+            draw_rect(Rect2(0, 0, 480, 3), Color(1.0, 0.78, 0.40, 0.85 * alpha))
+            draw_rect(Rect2(0, 267, 480, 3), Color(1.0, 0.78, 0.40, 0.85 * alpha))
+            draw_string(_font, Vector2(0, 154), "火 力 全 开", HORIZONTAL_ALIGNMENT_CENTER, 480, 30, Color(1.0, 0.93, 0.72, alpha))
+            draw_string(_font, Vector2(0, 174), "伤害 +20% · 技能冷却 -50%", HORIZONTAL_ALIGNMENT_CENTER, 480, 10, Color(1.0, 0.86, 0.64, 0.92 * alpha))
 
     func _draw_vitals() -> void:
         # 左上角只留：血条 + 偏执
@@ -354,16 +381,17 @@ class HudCanvas extends Control:
 
         var hp_ratio := clampf(float(_player.hp) / float(maxf(_player.max_hp, 1)), 0.0, 1.0)
         var lag_ratio := clampf(_hp_lag_ratio, hp_ratio, 1.0)
-        draw_rect(Rect2(14, 14, 124, 8), Color(0.15, 0.13, 0.12))
+        # 条体收窄到 108，把完整生命数字留在面板内，不再被右侧火力槽压住。
+        draw_rect(Rect2(14, 14, 108, 8), Color(0.15, 0.13, 0.12))
         if lag_ratio > hp_ratio + 0.002:
-            draw_rect(Rect2(14, 14, 124.0 * lag_ratio, 8), Color(0.96, 0.55, 0.29, 0.95))
-            draw_rect(Rect2(14.0 + 124.0 * lag_ratio - 1.0, 14, 1.0, 8), Color(1.0, 0.91, 0.74, 0.92))
-        draw_rect(Rect2(14, 14, 124.0 * hp_ratio, 8), Color(0.90, 0.86, 0.76))
+            draw_rect(Rect2(14, 14, 108.0 * lag_ratio, 8), Color(0.96, 0.55, 0.29, 0.95))
+            draw_rect(Rect2(14.0 + 108.0 * lag_ratio - 1.0, 14, 1.0, 8), Color(1.0, 0.91, 0.74, 0.92))
+        draw_rect(Rect2(14, 14, 108.0 * hp_ratio, 8), Color(0.90, 0.86, 0.76))
         if _hp_flash > 0.0:
-            draw_rect(Rect2(14, 14, 124.0 * hp_ratio, 8), Color(1.0, 0.96, 0.84, 0.50 * _hp_flash))
-            draw_rect(Rect2(14, 14, 124, 1), Color(1.0, 0.96, 0.86, 0.55 * _hp_flash))
-        draw_rect(Rect2(14, 22, 124, 1), Color(accent.r, accent.g, accent.b, 0.55))
-        draw_string(_font, Vector2(143, 22), "%d/%d" % [_player.hp, _player.max_hp], HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Color(0.92, 0.88, 0.80))
+            draw_rect(Rect2(14, 14, 108.0 * hp_ratio, 8), Color(1.0, 0.96, 0.84, 0.50 * _hp_flash))
+            draw_rect(Rect2(14, 14, 108, 1), Color(1.0, 0.96, 0.86, 0.55 * _hp_flash))
+        draw_rect(Rect2(14, 22, 108, 1), Color(accent.r, accent.g, accent.b, 0.55))
+        draw_string(_font, Vector2(127, 22), "%d/%d" % [_player.hp, _player.max_hp], HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Color(0.92, 0.88, 0.80))
 
         draw_string(_font, Vector2(14, 38), "偏执", HORIZONTAL_ALIGNMENT_LEFT, -1, 8, Color(0.80, 0.76, 0.70))
         for i in Player.OBSESSION_MAX:
@@ -375,11 +403,13 @@ class HudCanvas extends Control:
 
     func _draw_offering_counter() -> void:
         # 底部中间：祭品 × N（按个数获得与计算）
+        # 底部统一垫一层很淡的暗带，避免亮地板/特效经过时吞掉小字。
+        draw_rect(Rect2(0, 242, 480, 28), Color(0.02, 0.015, 0.012, 0.42))
         var total := GameState.offering_total
         var label := "祭品 × %d" % total
         var text_w := _font.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, 13).x
         var ix := roundf(240.0 - (text_w + 14.0) * 0.5)
-        var iy := 259.0
+        var iy := 256.0
         # 小香炉图标
         draw_rect(Rect2(ix + 1, iy - 9, 1.5, 7), Color("c9a24a"))
         draw_rect(Rect2(ix + 5, iy - 10, 1.5, 8), Color("e8b44a"))
@@ -387,11 +417,25 @@ class HudCanvas extends Control:
         draw_rect(Rect2(ix + 1, iy, 6, 3), Color("6b5a3c"))
         draw_rect(Rect2(ix + 3, iy + 3, 2, 1.5), Color("4a3a28"))
         draw_string(_font, Vector2(ix + 14, iy + 1), label, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(0.96, 0.91, 0.80))
-        draw_string(_font, Vector2(0, 268), "顺 %d  ·  逆 %d" % [GameState.offering_devout, GameState.offering_defiant], HORIZONTAL_ALIGNMENT_CENTER, 480, 7, Color(0.66, 0.62, 0.56, 0.9))
+        draw_string(_font, Vector2(0, 267), "顺 %d  ·  逆 %d" % [GameState.offering_devout, GameState.offering_defiant], HORIZONTAL_ALIGNMENT_CENTER, 480, 8, Color(0.78, 0.72, 0.62, 0.95))
+        _draw_spirit_media_counter()
+
+
+    func _draw_spirit_media_counter() -> void:
+        # 右下角、技能的上一行：本局临时货币「灵媒」。
+        var label := spirit_media_text()
+        var color := Color(0.72, 0.86, 0.92, 0.94)
+        draw_string(_font, Vector2(0, 257), label, HORIZONTAL_ALIGNMENT_RIGHT, 472, 10, color)
+        var w := _font.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, 10).x
+        var ix := 472.0 - w - 9.0
+        draw_rect(Rect2(ix, 250, 5, 5), Color(0.62, 0.82, 0.88, 0.9))
+        draw_rect(Rect2(ix + 1, 249, 3, 7), Color(0.62, 0.82, 0.88, 0.9))
 
 
     func _draw_bots_status() -> void:
         # 顶部中间的测试开关状态：活动时低调，定身时用冷色提示同时解释 B 的作用。
+        if not show_bots_chip:
+            return
         var accent := Color(0.46, 0.82, 0.88) if _bots_passive else Color(0.78, 0.68, 0.50)
         var fill := Color(0.035, 0.085, 0.105, 0.88) if _bots_passive else Color(0.0, 0.0, 0.0, 0.48)
         var ink := Color(0.80, 0.95, 0.97) if _bots_passive else Color(0.92, 0.86, 0.74)
@@ -399,6 +443,52 @@ class HudCanvas extends Control:
         draw_rect(BOTS_CHIP_RECT, Color(accent.r, accent.g, accent.b, 0.50 if _bots_passive else 0.30), false, 1.0)
         draw_rect(Rect2(BOTS_CHIP_RECT.position.x, BOTS_CHIP_RECT.position.y, BOTS_CHIP_RECT.size.x, 1.0), Color(accent.r, accent.g, accent.b, 0.88))
         draw_string(_font, Vector2(BOTS_CHIP_RECT.position.x, 21.0), bots_status_text(), HORIZONTAL_ALIGNMENT_CENTER, BOTS_CHIP_RECT.size.x, 9, ink)
+
+
+    func _fire_panel_rect() -> Rect2:
+        return Rect2(176.0, 8.0 if not show_bots_chip else 30.0, 116.0, 30.0)
+
+
+    func _draw_fire_gauge() -> void:
+        # 顶部中间：火力全开槽。灰盒测试场未启用时不画，避免占位。
+        if not GameState.fire_enabled and _fire_flash_timer <= 0.0:
+            return
+        var rect := _fire_panel_rect()
+        var x := rect.position.x
+        var y := rect.position.y
+        var w := rect.size.x
+        var active := GameState.is_fire_active()
+        var lockout := GameState.fire_lockout > 0.0
+        var pulse := 0.5 + 0.5 * sin(_ui_time * 9.0)
+        var accent := Color(1.0, 0.64, 0.24) if active else Color(0.76, 0.57, 0.34)
+        if lockout:
+            accent = Color(0.48, 0.46, 0.50)
+        var ink := Color(1.0, 0.94, 0.82) if not lockout else Color(0.70, 0.69, 0.68)
+        draw_rect(rect, Color(0.06, 0.045, 0.035, 0.86))
+        draw_rect(rect, Color(accent.r, accent.g, accent.b, 0.90 if active else 0.42), false, 1.0)
+        draw_rect(Rect2(x, y, w, 1.0), Color(accent.r, accent.g, accent.b, 0.92 if active else 0.48))
+        if active:
+            draw_rect(rect.grow(1.0 + pulse), Color(1.0, 0.58, 0.20, 0.30 + 0.25 * pulse), false, 1.0)
+        var status := "%d%%" % int(floorf(GameState.fire_progress() * 100.0 + 0.001))
+        if active:
+            status = "%.1fs" % GameState.fire_time_left
+        elif lockout:
+            status = "封锁 %.1fs" % GameState.fire_lockout
+        draw_string(_font, Vector2(x + 8, y + 12), "火力全开", HORIZONTAL_ALIGNMENT_LEFT, -1, 9, ink if active else Color(0.92, 0.82, 0.66, 0.96))
+        draw_string(_font, Vector2(x + 8, y + 12), status, HORIZONTAL_ALIGNMENT_RIGHT, w - 16, 9, accent if active or lockout else ink)
+        var bar := Rect2(x + 8, y + 17, w - 16, 7)
+        draw_rect(bar, Color(0.16, 0.12, 0.09, 0.96))
+        var filled := bar.size.x * GameState.fire_progress()
+        if filled > 0.0:
+            var fill_color := Color(1.0, 0.66, 0.26, 0.98) if active else Color(0.88, 0.58, 0.29, 0.94)
+            draw_rect(Rect2(bar.position.x, bar.position.y + 1, filled, bar.size.y - 2), fill_color)
+            draw_rect(Rect2(bar.position.x, bar.position.y + 1, filled, 1), Color(1.0, 0.88, 0.66, 0.50))
+            if active:
+                var sweep := fmod(_ui_time * 72.0, bar.size.x + 20.0) - 10.0
+                var sx0 := maxf(bar.position.x, bar.position.x + sweep)
+                var sx1 := minf(bar.position.x + filled, bar.position.x + sweep + 14.0)
+                if sx1 > sx0:
+                    draw_rect(Rect2(sx0, bar.position.y + 1, sx1 - sx0, bar.size.y - 2), Color(1.0, 0.96, 0.80, 0.62))
 
 
     func _draw_floaters() -> void:
@@ -500,4 +590,4 @@ class HudCanvas extends Control:
         if not _player.skill_ready() and _player.state != Player.State.DEAD:
             text += "  %.1fs" % _player.skill_cooldown_left()
             color = Color(0.66, 0.62, 0.56, 0.85)
-        draw_string(_font, Vector2(0, 268), text, HORIZONTAL_ALIGNMENT_RIGHT, 472, 8, color)
+        draw_string(_font, Vector2(0, 267), text, HORIZONTAL_ALIGNMENT_RIGHT, 472, 9, color)

@@ -20,10 +20,57 @@ const BLESSINGS := [
     {"id": "haste", "name": "疾行", "desc": "本局移动速度 +10%"},
 ]
 
+# —— 局内成长（GDD 第 19 节 v0.4）：只在第一章里发放，局末清零、不写盘 ——
+const ITEMS := [
+    {"id": "xiangwu", "name": "香雾", "type": "恩典", "desc": "完美格挡或弹刀成功后，下一次普攻附带一次范围伤害（半径 56，伤害 12）。"},
+    {"id": "fenguang", "name": "分光", "type": "恩典", "desc": "E 杖芒贯穿一次命中 2 个以上敌人时，立刻刷新 E 的冷却（3 秒内最多一次）。"},
+    {"id": "xueyong", "name": "血涌", "type": "妄念", "desc": "逆面击杀敌人后，3 秒内的下一次逆面普攻变为范围斩击（半径 40，伤害 10）。"},
+    {"id": "qiangpai", "name": "抢拍", "type": "妄念", "desc": "拼刀不再掉血，并立刻刷新 E 的冷却（3 秒内最多一次）。"},
+    {"id": "tongtan", "name": "同坛", "type": "一体", "desc": "换面内爆半径 +40%，但内爆不再获得祭品。"},
+    {"id": "daichang", "name": "代偿", "type": "一体", "desc": "受伤时若偏执不少于 3 层，消耗 2 层抵消这次伤害（4 秒内最多一次）。"},
+]
+const FILLER_HEAL := {"id": "filler_heal", "name": "回血", "type": "补给", "desc": "回复 20 点生命（不超过上限）。"}
+const FILLER_MEDIA := {"id": "filler_media", "name": "灵媒", "type": "补给", "desc": "获得 8 灵媒。"}
+const ITEM_REROLL_COST := 10
+const ITEM_EXTRA_COST := 25
+const REWARD_HEAL := 20
+const REWARD_MEDIA := 8
+const ELITE_CLEAR_MEDIA := 10
+const NORMAL_CLEAR_MEDIA := 5
+const EVENT_MEDIA := 10
+
+# 火力全开：槽满 100 自动触发 8 秒；期间不获得，结束后清零并封锁 3 秒。
+const FIRE_MAX := 100.0
+const FIRE_KILL_GAIN := 8.0
+const FIRE_KILL_CHAIN_WINDOW := 3.0
+const FIRE_KILL_CHAIN_STEP := 2.0
+const FIRE_KILL_CHAIN_MAX := 6.0
+const FIRE_SKILL_GAIN := 6.0
+const FIRE_PARRY_GAIN := 6.0
+const FIRE_DECAY_DELAY := 2.5
+const FIRE_DECAY_FAST_DELAY := 5.0
+const FIRE_DECAY_SLOW := 6.0
+const FIRE_DECAY_FAST := 12.0
+const FIRE_DURATION := 8.0
+const FIRE_LOCKOUT := 3.0
+const FIRE_DAMAGE_MULT := 1.20
+const FIRE_COOLDOWN_MULT := 0.5
+
 # —— 本局（每次重开清零）——
 var offering_total: int = 0
 var offering_devout: int = 0
 var offering_defiant: int = 0
+var spirit_media: int = 0
+var run_items: Array[String] = []
+var fire_enabled: bool = false
+var fire_paused: bool = false
+var fire_gauge: float = 0.0
+var fire_active: bool = false
+var fire_time_left: float = 0.0
+var fire_lockout: float = 0.0
+var _fire_since_gain: float = 0.0
+var _fire_chain_t: float = -1.0
+var _fire_chain_count: int = 0
 
 # —— 局外（持久化）——
 var meta_offering: int = 0
@@ -51,10 +98,24 @@ func reset_run() -> void:
     offering_total = 0
     offering_devout = 0
     offering_defiant = 0
+    spirit_media = 0
+    run_items.clear()
+    fire_enabled = false
+    fire_paused = false
+    fire_gauge = 0.0
+    fire_active = false
+    fire_time_left = 0.0
+    fire_lockout = 0.0
+    _fire_since_gain = 0.0
+    _fire_chain_t = -1.0
+    _fire_chain_count = 0
     last_run_kind = ""
     last_run_offering = 0
     runs_started += 1
     EventBus.offering_changed.emit(offering_total, offering_devout, offering_defiant)
+    EventBus.spirit_media_changed.emit(spirit_media)
+    EventBus.run_items_changed.emit(run_items.duplicate())
+    _emit_fire()
 
 
 func add_offering(face: int, amount: int) -> void:
@@ -67,7 +128,7 @@ func add_offering(face: int, amount: int) -> void:
     else:
         offering_defiant += amount
     EventBus.offering_changed.emit(offering_total, offering_devout, offering_defiant)
-    # 每满 100 触发一次「献祭」；一次加很多时逐次补发，不漏触发
+    # 旧版「满 100 全场一滞」的计数信号仍保留给旧监听者；v0.4 的 HUD/章节不再用它做硬控。
     var altars_after := floori(offering_total / 100.0)
     for i in range(altars_before + 1, altars_after + 1):
         EventBus.altar_offering.emit(i * 100)
@@ -78,6 +139,191 @@ func settle_run() -> void:
     if offering_total > 0:
         meta_offering += offering_total
     save_meta()
+
+
+# ---------------------------------------------------------------- 局内成长：灵媒、火力全开、道具
+
+func add_spirit_media(amount: int) -> void:
+    if amount <= 0:
+        return
+    spirit_media += amount
+    EventBus.spirit_media_changed.emit(spirit_media)
+
+
+func spend_spirit_media(cost: int) -> bool:
+    if cost < 0 or spirit_media < cost:
+        return false
+    spirit_media -= cost
+    EventBus.spirit_media_changed.emit(spirit_media)
+    return true
+
+
+func item_def(id: String) -> Dictionary:
+    for item in ITEMS:
+        if item["id"] == id:
+            return item
+    return {}
+
+
+func has_item(id: String) -> bool:
+    return id in run_items
+
+
+func available_item_ids() -> Array[String]:
+    var ids: Array[String] = []
+    for item in ITEMS:
+        var id: String = item["id"]
+        if not has_item(id):
+            ids.append(id)
+    return ids
+
+
+func grant_item(id: String) -> bool:
+    if item_def(id).is_empty() or has_item(id):
+        return false
+    run_items.append(id)
+    EventBus.run_items_changed.emit(run_items.duplicate())
+    return true
+
+
+func set_fire_enabled(enabled: bool) -> void:
+    fire_enabled = enabled
+    if not enabled:
+        fire_gauge = 0.0
+        fire_active = false
+        fire_time_left = 0.0
+        fire_lockout = 0.0
+        _fire_since_gain = 0.0
+        _fire_chain_t = -1.0
+        _fire_chain_count = 0
+    _emit_fire()
+
+
+func set_fire_paused(paused: bool) -> void:
+    fire_paused = paused
+
+
+func is_fire_active() -> bool:
+    return fire_enabled and fire_active
+
+
+func fire_damage_mult() -> float:
+    return FIRE_DAMAGE_MULT if is_fire_active() else 1.0
+
+
+func fire_cooldown_mult() -> float:
+    return FIRE_COOLDOWN_MULT if is_fire_active() else 1.0
+
+
+func fire_progress() -> float:
+    if is_fire_active():
+        return 1.0
+    return clampf(fire_gauge / FIRE_MAX, 0.0, 1.0)
+
+
+func _emit_fire() -> void:
+    EventBus.fire_changed.emit(fire_gauge, fire_active, fire_time_left, fire_lockout)
+
+
+func _process(delta: float) -> void:
+    if not fire_enabled or fire_paused:
+        return
+    if fire_gauge > 0.0 or fire_active or fire_lockout > 0.0:
+        tick_fire(delta)
+
+
+func tick_fire(delta: float) -> void:
+    ## 可被测试直接驱动的纯计时推进；暂停由 set_fire_paused / 场景树暂停负责。
+    if not fire_enabled:
+        return
+    var dt: float = maxf(delta, 0.0)
+    if fire_active:
+        fire_time_left = maxf(fire_time_left - dt, 0.0)
+        if fire_time_left <= 0.0:
+            _end_fire()
+        return
+    if fire_lockout > 0.0:
+        fire_lockout = maxf(fire_lockout - dt, 0.0)
+        if fire_lockout <= 0.0:
+            fire_lockout = 0.0
+            _emit_fire()
+        return
+    if _fire_chain_t >= 0.0:
+        _fire_chain_t += dt
+        if _fire_chain_t > FIRE_KILL_CHAIN_WINDOW:
+            _fire_chain_t = -1.0
+            _fire_chain_count = 0
+    if fire_gauge > 0.0:
+        _fire_since_gain += dt
+        if _fire_since_gain >= FIRE_DECAY_FAST_DELAY:
+            fire_gauge = maxf(fire_gauge - FIRE_DECAY_FAST * dt, 0.0)
+        elif _fire_since_gain >= FIRE_DECAY_DELAY:
+            fire_gauge = maxf(fire_gauge - FIRE_DECAY_SLOW * dt, 0.0)
+        if fire_gauge <= 0.0:
+            fire_gauge = 0.0
+            _fire_since_gain = 0.0
+            _emit_fire()
+
+
+func add_fire(amount: float) -> bool:
+    if not fire_enabled or fire_paused or amount <= 0.0 or fire_active or fire_lockout > 0.0:
+        return false
+    if fire_gauge >= FIRE_MAX:
+        return false
+    fire_gauge = minf(fire_gauge + amount, FIRE_MAX)
+    _fire_since_gain = 0.0
+    if fire_gauge >= FIRE_MAX - 0.0001:
+        _trigger_fire()
+    else:
+        _emit_fire()
+    return true
+
+
+func on_enemy_killed(_face: int) -> void:
+    ## 击杀 +8；3 秒内连杀每次再 +2，单次最多 +6（+10 / +12 / +14）。
+    if not fire_enabled or fire_active or fire_lockout > 0.0:
+        return
+    if _fire_chain_t >= 0.0 and _fire_chain_t <= FIRE_KILL_CHAIN_WINDOW:
+        _fire_chain_count += 1
+    else:
+        _fire_chain_count = 0
+    _fire_chain_t = 0.0
+    var extra: float = minf(float(_fire_chain_count) * FIRE_KILL_CHAIN_STEP, FIRE_KILL_CHAIN_MAX)
+    add_fire(FIRE_KILL_GAIN + extra)
+
+
+func on_skill_effect() -> void:
+    add_fire(FIRE_SKILL_GAIN)
+
+
+func on_parry_success() -> void:
+    add_fire(FIRE_PARRY_GAIN)
+
+
+func _trigger_fire() -> void:
+    fire_gauge = FIRE_MAX
+    fire_active = true
+    fire_time_left = FIRE_DURATION
+    _fire_since_gain = 0.0
+    _fire_chain_t = -1.0
+    _fire_chain_count = 0
+    _emit_fire()
+    EventBus.fire_triggered.emit()
+    Sfx.play("charge_max", -3.0, 0.88)
+    Sfx.play("burst", -7.0, 0.8)
+    Juice.shake(3.0, 0.22)
+    Juice.ui_shake(3.0, 0.24)
+
+
+func _end_fire() -> void:
+    fire_active = false
+    fire_time_left = 0.0
+    fire_gauge = 0.0
+    fire_lockout = FIRE_LOCKOUT
+    _fire_since_gain = 0.0
+    _fire_chain_t = -1.0
+    _fire_chain_count = 0
+    _emit_fire()
 
 
 # ---------------------------------------------------------------- 大厅：赎罪券与恩典

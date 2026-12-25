@@ -1358,7 +1358,7 @@ func _run() -> void:
     hub._update_near()
     _check(hub.near_id == "gate", "走到朝圣之门")
     hub._interact()
-    _check(hub.mode == Hub.Mode.FADING_RUN and hub.is_fading() and hub.fade_target_scene() == "res://scenes/main.tscn", "进门淡出去关卡")
+    _check(hub.mode == Hub.Mode.FADING_RUN and hub.is_fading() and hub.fade_target_scene() == "res://scenes/chapter.tscn", "进门淡出去第一章")
     hub.mode = Hub.Mode.WALK
     hub._fade_t = 0.0
     hub.player_x = 434.0

@@ -7,7 +7,7 @@ class_name Hub
 enum Mode { WALK, PANEL, FADING_HOME, FADING_RUN }
 
 const HOME_SCENE := "res://scenes/home.tscn"
-const RUN_SCENE := "res://scenes/main.tscn"
+const RUN_SCENE := "res://scenes/chapter.tscn"
 const WALK_SPEED := 88.0
 const MIN_X := 22.0
 const MAX_X := 458.0
@@ -421,7 +421,7 @@ func panel_blurb() -> Array[String]:
                 "died":
                     line1 = "死过一次的人，更该挑一份合身的恩典。"
                 "cleared":
-                    line1 = "考场空了？别急着高兴，门后还有更远的路。"
+                    line1 = "这一层空了？别急着高兴，门后还有更远的路。"
                 "left":
                     line1 = "回来就好。挑一份恩典，再进门。"
             if GameState.blessing_id != "":
@@ -458,7 +458,7 @@ func shadow_lines() -> Array[String]:
             ]
         "cleared":
             return [
-                "考场空了。可那扇门后面的东西",
+                "这一层空了。可那扇门后面的东西",
                 "   不是假人。",
                 "去吧。你身上已经有了别人的味道。",
             ]
