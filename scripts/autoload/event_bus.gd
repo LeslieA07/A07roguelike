@@ -4,6 +4,7 @@ extends Node
 signal offering_changed(total: int, devout: int, defiant: int)
 signal obsession_changed(stacks: int, max_stacks: int)
 signal face_changed(face: int)
+signal bots_passive_changed(passive: bool)
 signal player_health_changed(current: int, maximum: int)
 signal enemy_died(world_position: Vector2)
 signal altar_offering(total: int)

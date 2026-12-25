@@ -52,6 +52,17 @@ func exit_scene() -> String:
     return HUB_SCENE
 
 
+func are_bots_passive() -> bool:
+    return is_instance_valid(_arena) and _arena.are_bots_passive()
+
+
+func _set_bots_passive(passive: bool) -> void:
+    if not is_instance_valid(_arena) or _arena.are_bots_passive() == passive:
+        return
+    _arena.set_bots_passive(passive)
+    EventBus.bots_passive_changed.emit(passive)
+
+
 func _finish(text: String, kind: String = "") -> void:
     if _finished:
         return
@@ -63,7 +74,10 @@ func _finish(text: String, kind: String = "") -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
-    if event.is_action_pressed("restart"):
+    if event.is_action_pressed("toggle_bots"):
+        # B：灰盒假人定身 / 恢复，方便安静地测试玩家动作。
+        _set_bots_passive(not are_bots_passive())
+    elif event.is_action_pressed("restart"):
         get_tree().call_deferred("reload_current_scene")
     elif event.is_action_pressed("ui_cancel"):
         # Esc：回大厅（不结算，本局祭品不入账，和重开一致）。

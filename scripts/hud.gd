@@ -23,6 +23,7 @@ class HudCanvas extends Control:
     const CHARGE_UI_FADE_SPEED := 9.0
     const HP_LAG_HOLD := 0.32
     const HP_LAG_DRAIN_SPEED := 0.55
+    const BOTS_CHIP_RECT := Rect2(176.0, 8.0, 116.0, 18.0)
 
     class UiSpring:
         ## 像素 HUD 的二阶弹簧：位置连续演化，绘制时再取整到像素。
@@ -101,6 +102,7 @@ class HudCanvas extends Control:
     var _hp_lag_ratio := 1.0
     var _hp_lag_hold := 0.0
     var _hp_flash := 0.0
+    var _bots_passive := false
 
     func _ready() -> void:
         size = Vector2(480, 270)
@@ -114,6 +116,7 @@ class HudCanvas extends Control:
         EventBus.run_event.connect(_on_run_event)
         EventBus.altar_offering.connect(_on_altar_offering)
         EventBus.offering_changed.connect(_on_offering_changed)
+        EventBus.bots_passive_changed.connect(_on_bots_passive_changed)
         Juice.ui_shake_requested.connect(_on_ui_shake)
 
     func _on_ui_shake(strength: float, _duration: float) -> void:
@@ -164,6 +167,15 @@ class HudCanvas extends Control:
     func charge_meter_visible() -> bool:
         return _charge_ui_alpha > 0.01
 
+
+    func bots_passive() -> bool:
+        return _bots_passive
+
+
+    func bots_status_text() -> String:
+        return "假人定身 · B 恢复" if _bots_passive else "假人活动 · B 定身"
+
+
     func charge_meter_view() -> Dictionary:
         ## 蓄力条正在绘制的内容；淡出时保留释放前最后一帧，避免空条又写着「蓄力中」。
         return {
@@ -194,6 +206,12 @@ class HudCanvas extends Control:
                 floater.amount = delta
                 _floaters.append(floater)
         _shown_total = total
+
+
+    func _on_bots_passive_changed(passive: bool) -> void:
+        _bots_passive = passive
+        queue_redraw()
+
 
     func _process(delta: float) -> void:
         # 弹簧 UI 与蓄力条淡入淡出走真实时间：命中停顿期间界面仍会按自己的节奏回弹，不跟着世界冻结。
@@ -312,6 +330,8 @@ class HudCanvas extends Control:
             _draw_floaters()
             draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
+        _draw_bots_status()
+
         if _banner_timer > 0.0 and _banner != "":
             draw_rect(Rect2(0, 104, 480, 34), Color(0.0, 0.0, 0.0, 0.72))
             draw_string(_font, Vector2(0, 126), _banner, HORIZONTAL_ALIGNMENT_CENTER, 480, 11, Color(0.98, 0.93, 0.82))
@@ -368,6 +388,18 @@ class HudCanvas extends Control:
         draw_rect(Rect2(ix + 3, iy + 3, 2, 1.5), Color("4a3a28"))
         draw_string(_font, Vector2(ix + 14, iy + 1), label, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(0.96, 0.91, 0.80))
         draw_string(_font, Vector2(0, 268), "顺 %d  ·  逆 %d" % [GameState.offering_devout, GameState.offering_defiant], HORIZONTAL_ALIGNMENT_CENTER, 480, 7, Color(0.66, 0.62, 0.56, 0.9))
+
+
+    func _draw_bots_status() -> void:
+        # 顶部中间的测试开关状态：活动时低调，定身时用冷色提示同时解释 B 的作用。
+        var accent := Color(0.46, 0.82, 0.88) if _bots_passive else Color(0.78, 0.68, 0.50)
+        var fill := Color(0.035, 0.085, 0.105, 0.88) if _bots_passive else Color(0.0, 0.0, 0.0, 0.48)
+        var ink := Color(0.80, 0.95, 0.97) if _bots_passive else Color(0.92, 0.86, 0.74)
+        draw_rect(BOTS_CHIP_RECT, fill)
+        draw_rect(BOTS_CHIP_RECT, Color(accent.r, accent.g, accent.b, 0.50 if _bots_passive else 0.30), false, 1.0)
+        draw_rect(Rect2(BOTS_CHIP_RECT.position.x, BOTS_CHIP_RECT.position.y, BOTS_CHIP_RECT.size.x, 1.0), Color(accent.r, accent.g, accent.b, 0.88))
+        draw_string(_font, Vector2(BOTS_CHIP_RECT.position.x, 21.0), bots_status_text(), HORIZONTAL_ALIGNMENT_CENTER, BOTS_CHIP_RECT.size.x, 9, ink)
+
 
     func _draw_floaters() -> void:
         for i in _floaters.size():

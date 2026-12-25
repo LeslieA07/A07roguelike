@@ -38,6 +38,7 @@ const HELP_NOTE_LINES: Array[String] = [
 	"蓄力时角色与界面会抖；逆面拖尾加速，重击/强化斩震屏",
 	"弹刀可弹近战/飞行物，按空硬直；完美格挡 0.18 秒 +4 祭品",
 	"大厅：A/D 走动，F 交互，Q 翻面；找老祭司领恩典、小贩买赎罪券",
+	"灰盒：B 定身 / 恢复全部假人（原地不动、不攻击）",
 ]
 
 enum Phase { IDLE, HELP, FADING_START, FADING_QUIT, DOOR_FADE_OUT, DOOR_TEXT, DOOR_FADE_IN }
@@ -396,7 +397,7 @@ class Overlay extends Node2D:
 
 	func _draw_help() -> void:
 		draw_rect(Rect2(0, 0, 480, 270), Color(0.0, 0.0, 0.0, 0.55))
-		var panel := Rect2(86, 34, 308, 204)
+		var panel := Rect2(86, 22, 308, 228)
 		draw_rect(panel, Color(0.085, 0.07, 0.062, 0.97))
 		draw_rect(panel, Color("6b5a3c"), false, 1.0)
 		draw_rect(Rect2(panel.position.x + 3, panel.position.y + 3, panel.size.x - 6, panel.size.y - 6), Color(0.42, 0.35, 0.25, 0.45), false, 1.0)
@@ -411,7 +412,7 @@ class Overlay extends Node2D:
 		for line in Home.HELP_NOTE_LINES:
 			draw_string(home._font_body, Vector2(104, y), line, HORIZONTAL_ALIGNMENT_LEFT, -1, 8, Color(0.72, 0.64, 0.54, 0.95))
 			y += 11.0
-		_text(home._font_body, "按任意键或点击关闭", 240.0, 231.0, 8, Color(0.62, 0.58, 0.50, 0.85))
+		_text(home._font_body, "按任意键或点击关闭", 240.0, 242.0, 8, Color(0.62, 0.58, 0.50, 0.85))
 
 	func _draw_door_text() -> void:
 		draw_rect(Rect2(0, 0, 480, 270), Color(0.02, 0.018, 0.015))

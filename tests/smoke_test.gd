@@ -86,6 +86,13 @@ func _action_has_key(action: StringName, physical_keycode: int) -> bool:
     return false
 
 
+func _press_toggle_bots(main: Node) -> void:
+    var event := InputEventKey.new()
+    event.physical_keycode = KEY_B
+    event.pressed = true
+    main._unhandled_input(event)
+
+
 func _measure_charge_jitter(player: Player, stage: int) -> Dictionary:
     ## 用 480 个采样模拟一秒：抖动应当按低频节拍跳变并保持整拍，而不是每帧都乱跳。
     var saved_t := player._anim_t
@@ -147,13 +154,14 @@ func _run() -> void:
     GameState.last_run_offering = 0
 
     # ---------- 输入映射 ----------
-    for action in ["move_left", "move_right", "jump", "dash", "attack", "guard", "skill", "switch_face", "interact", "restart"]:
+    for action in ["move_left", "move_right", "jump", "dash", "attack", "guard", "skill", "switch_face", "interact", "toggle_bots", "restart"]:
         _check(InputMap.has_action(action) and not InputMap.action_get_events(action).is_empty(), "输入映射: " + action)
     _check(not InputMap.has_action("heavy"), "旧的 heavy 动作已移除")
     _check(_action_has_mouse_button("attack", MOUSE_BUTTON_LEFT), "输入映射: 鼠标左键普攻")
     _check(_action_has_mouse_button("guard", MOUSE_BUTTON_RIGHT), "输入映射: 鼠标右键格挡/弹刀")
     _check(_action_has_key("skill", KEY_E), "输入映射: E 键技能")
     _check(_action_has_key("interact", KEY_F), "输入映射: F 键交互")
+    _check(_action_has_key("toggle_bots", KEY_B), "输入映射: B 键切换假人定身")
 
     var scene: PackedScene = load("res://scenes/main.tscn")
     _check(scene != null, "主场景可加载")
@@ -195,6 +203,146 @@ func _run() -> void:
     var enemy2: DummyEnemy = enemies[2]
     var caster: DummyEnemy = enemies[3]
     _check(caster.ranged and not enemy.ranged, "第四个敌人是远程投掷假人")
+
+    # ---------- 灰盒测试开关：B 定身 / 恢复全部假人 ----------
+    var bots_arena: GrayboxArena = main.get("_arena")
+    _check(not main.are_bots_passive() and not bots_arena.are_bots_passive() and not enemy.ai_frozen and not caster.ai_frozen, "假人默认活动，B 开关初始关闭")
+    _check(not hud_canvas.bots_passive() and hud_canvas.bots_status_text() == "假人活动 · B 定身", "HUD 默认显示假人活动与 B 定身提示")
+    _reset_combat_test_state(player)
+    player.position = Vector2(80.0, 210.0)
+    player.hp = player.max_hp
+    var bots_player_hp := player.hp
+    var bots_offering_before := GameState.offering_total
+    var bots_devout_before := GameState.offering_devout
+    var bots_defiant_before := GameState.offering_defiant
+    _stage_dummy(enemy, player.position + Vector2(18.0, 0.0), 30)
+    _stage_dummy(caster, player.position + Vector2(150.0, 0.0), 30)
+    enemy.aggro_range = 230.0
+    caster.aggro_range = 230.0
+    await _wait_physics(2)
+    _check(enemy._windup >= 0.0 and enemy._windup_kind == "melee", "定身前：近战假人正在蓄力")
+    _check(caster._windup >= 0.0 and caster._windup_kind == "shot", "定身前：投掷假人正在蓄力")
+
+    # 摆上三种飞行物：敌方光弹应被收掉，玩家方杖芒与反弹光弹必须保留。
+    var bots_orb := Projectile.new()
+    bots_orb.team = Projectile.Team.ENEMY
+    bots_orb.kind = Projectile.Kind.ORB
+    bots_orb.velocity = Vector2(-150.0, 0.0)
+    bots_orb.life = 3.0
+    bots_orb.position = Vector2(180.0, 190.0)
+    bots_arena.add_child(bots_orb)
+    var bots_beam := Projectile.new()
+    bots_beam.team = Projectile.Team.PLAYER
+    bots_beam.kind = Projectile.Kind.BEAM
+    bots_beam.velocity = Vector2.ZERO
+    bots_beam.life = 5.0
+    bots_beam.position = Vector2(200.0, 110.0)
+    bots_arena.add_child(bots_beam)
+    var bots_reflect_orb := Projectile.new()
+    bots_reflect_orb.team = Projectile.Team.PLAYER
+    bots_reflect_orb.kind = Projectile.Kind.REFLECT
+    bots_reflect_orb.velocity = Vector2.ZERO
+    bots_reflect_orb.life = 5.0
+    bots_reflect_orb.position = Vector2(220.0, 110.0)
+    bots_arena.add_child(bots_reflect_orb)
+
+    _press_toggle_bots(main)
+    _check(main.are_bots_passive() and bots_arena.are_bots_passive(), "B 键把灰盒切到假人定身状态")
+    _check(hud_canvas.bots_passive() and hud_canvas.bots_status_text() == "假人定身 · B 恢复", "HUD 同步显示假人定身与 B 恢复提示")
+    var bots_all_frozen := true
+    for bots_node in enemies:
+        var bots_dummy := bots_node as DummyEnemy
+        if bots_dummy == null or not bots_dummy.ai_frozen:
+            bots_all_frozen = false
+    _check(bots_all_frozen, "定身覆盖场上全部四个假人（含未蓄力者）")
+    _check(enemy.ai_frozen and not enemy.is_striking() and enemy._windup < 0.0 and enemy._strike_t == 0.0 and enemy.velocity.x == 0.0, "B 取消近战假人的蓄力与出手并锁住水平移动")
+    _check(caster.ai_frozen and caster._windup < 0.0 and caster._strike_t == 0.0 and caster.velocity.x == 0.0, "B 取消投掷假人的蓄力并锁住水平移动")
+    await _wait_physics(1)
+    _check(not is_instance_valid(bots_orb), "定身清掉场上已射出的敌方光弹")
+    _check(is_instance_valid(bots_beam) and bots_beam.team == Projectile.Team.PLAYER and bots_beam.kind == Projectile.Kind.BEAM, "定身不误删玩家方杖芒")
+    _check(is_instance_valid(bots_reflect_orb) and bots_reflect_orb.team == Projectile.Team.PLAYER and bots_reflect_orb.kind == Projectile.Kind.REFLECT, "定身不误删已弹回的玩家方光弹")
+
+    var bots_frozen_positions: Array[Vector2] = []
+    for bots_node in enemies:
+        bots_frozen_positions.append((bots_node as DummyEnemy).global_position)
+    await _wait_physics(48)
+    var bots_all_still := true
+    for bots_i in enemies.size():
+        var bots_dummy := enemies[bots_i] as DummyEnemy
+        if not is_instance_valid(bots_dummy) or not bots_dummy.global_position.is_equal_approx(bots_frozen_positions[bots_i]):
+            bots_all_still = false
+    _check(bots_all_still, "定身期间四个假人原地不动（48 帧）")
+    var bots_enemy_orb_count := 0
+    for bots_node in get_tree().get_nodes_in_group("projectiles"):
+        if bots_node is Projectile and (bots_node as Projectile).team == Projectile.Team.ENEMY:
+            bots_enemy_orb_count += 1
+    _check(player.hp == bots_player_hp and enemy._windup < 0.0 and caster._windup < 0.0 and not enemy.is_striking() and not caster.is_striking(), "定身期间假人不攻击、玩家不受伤")
+    _check(bots_enemy_orb_count == 0 and get_tree().get_nodes_in_group("projectiles").size() == 2, "定身期间不再产生敌方飞行物，只留下两枚玩家方飞行物")
+
+    var bots_hit_position := enemy.global_position
+    enemy.take_damage(12, 1, 170.0, Player.Face.DEVOUT)
+    _check(enemy.ai_frozen and not enemy.is_dead() and enemy.hp == 18, "定身假人仍可被命中受伤（30 - 12 = 18）")
+    _check(enemy.global_position.is_equal_approx(bots_hit_position) and enemy.velocity == Vector2.ZERO, "命中定身假人不产生击退位移")
+    _check(GameState.offering_total == bots_offering_before + 1, "命中定身假人照常结算祭品")
+
+    # 恢复：贴脸近战与远程都需要先走冷却缓冲，随后重新蓄力出手；普通近战应重新追击。
+    _stage_dummy(enemy, player.position + Vector2(18.0, 0.0), enemy.hp)
+    _stage_dummy(caster, player.position + Vector2(150.0, 0.0), caster.hp)
+    _stage_dummy(enemy2, player.position + Vector2(90.0, 0.0), enemy2.hp)
+    enemy.aggro_range = 230.0
+    caster.aggro_range = 230.0
+    enemy2.aggro_range = 230.0
+    player._invuln = 5.0
+    var bots_mover_start := enemy2.global_position
+    _press_toggle_bots(main)
+    _check(not main.are_bots_passive() and not bots_arena.are_bots_passive(), "再按 B 恢复假人活动")
+    _check(not hud_canvas.bots_passive() and hud_canvas.bots_status_text() == "假人活动 · B 定身", "HUD 同步恢复假人活动提示")
+    var bots_all_active := true
+    for bots_node in enemies:
+        var bots_dummy := bots_node as DummyEnemy
+        if bots_dummy == null or bots_dummy.ai_frozen:
+            bots_all_active = false
+    _check(bots_all_active, "恢复覆盖全部假人并解除定身")
+    _check(enemy._attack_cd >= DummyEnemy.RESUME_GRACE and caster._attack_cd >= DummyEnemy.RESUME_GRACE, "恢复时近战与远程都获得出手冷却缓冲")
+    await _wait_physics(12)
+    _check(enemy._attack_cd > 0.0 and caster._attack_cd > 0.0 and enemy._windup < 0.0 and caster._windup < 0.0 and enemy.velocity.x == 0.0, "冷却缓冲期间不贴脸出手、不重新蓄力")
+    _check(enemy2.velocity.x < 0.0 and enemy2.global_position.x < bots_mover_start.x - 4.0, "恢复后近战假人重新追向玩家")
+    await _wait_physics(21)
+    _check(enemy._windup >= 0.0 and enemy._windup_kind == "melee" and not enemy.is_striking(), "恢复后近战假人重新蓄力准备出手")
+    _check(caster._windup >= 0.0 and caster._windup_kind == "shot", "恢复后投掷假人重新蓄力")
+    await _wait_physics(26)
+    var bots_resumed_orb := false
+    for bots_node in get_tree().get_nodes_in_group("projectiles"):
+        if bots_node is Projectile and (bots_node as Projectile).team == Projectile.Team.ENEMY:
+            bots_resumed_orb = true
+    _check(bots_resumed_orb, "恢复后投掷假人完成蓄力并射出敌方光弹")
+
+    # 收尾：清掉测试飞行物与定身，还原假人、玩家和祭品，后续既有战斗断言从干净现场开始。
+    _press_toggle_bots(main)
+    enemy.aggro_range = 0.0
+    enemy2.aggro_range = 0.0
+    caster.aggro_range = 0.0
+    for bots_node in get_tree().get_nodes_in_group("projectiles"):
+        if bots_node is Projectile:
+            (bots_node as Projectile).queue_free()
+    _press_toggle_bots(main)
+    var bots_spawn_x: Array[float] = [250.0, 302.0, 354.0, 414.0]
+    for bots_i in enemies.size():
+        var bots_dummy := enemies[bots_i] as DummyEnemy
+        _stage_dummy(bots_dummy, Vector2(bots_spawn_x[bots_i], 210.0), 30)
+        bots_dummy._flash_t = 0.0
+    _reset_combat_test_state(player)
+    player.position = Vector2(80.0, 210.0)
+    player.hp = player.max_hp
+    player.obsession_stacks = 0
+    player._obsession_timer = 0.0
+    GameState.offering_total = bots_offering_before
+    GameState.offering_devout = bots_devout_before
+    GameState.offering_defiant = bots_defiant_before
+    EventBus.offering_changed.emit(bots_offering_before, bots_devout_before, bots_defiant_before)
+    hud_canvas._floaters.clear()
+    await _wait_physics(1)
+    _check(not main.are_bots_passive() and not hud_canvas.bots_passive() and get_tree().get_nodes_in_group("projectiles").is_empty(), "定身测试收尾后假人恢复活动且无残留飞行物")
 
     # ---------- 顺面普攻：挥斧 ----------
     enemy.hp = 30
@@ -987,6 +1135,19 @@ func _run() -> void:
     _check(home.selected == 0, "下键在末尾循环回第一项")
     home._open_help()
     _check(home.phase == Home.Phase.HELP, "操作说明可打开")
+    var help_text_fits := true
+    for help_line in Home.HELP_LINES:
+        if home._font_body.get_string_size(help_line, HORIZONTAL_ALIGNMENT_LEFT, -1, 9).x > 272.0:
+            help_text_fits = false
+    for help_line in Home.HELP_NOTE_LINES:
+        if home._font_body.get_string_size(help_line, HORIZONTAL_ALIGNMENT_LEFT, -1, 8).x > 272.0:
+            help_text_fits = false
+    _check(help_text_fits, "操作说明全部行宽不超过面板内宽")
+    var bots_help_found := false
+    for help_line in Home.HELP_NOTE_LINES:
+        if help_line.contains("B") and help_line.contains("定身") and help_line.contains("恢复"):
+            bots_help_found = true
+    _check(bots_help_found, "操作说明提示 B 定身 / 恢复假人")
     home._close_help()
     _check(home.phase == Home.Phase.IDLE, "操作说明可关闭")
     home._begin_start()

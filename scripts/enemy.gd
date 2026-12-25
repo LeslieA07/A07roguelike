@@ -8,6 +8,7 @@ const WINDUP_TIME := 0.34
 const CAST_WINDUP := 0.50
 const STRIKE_WINDOW := 0.08
 const CLASH_DAMAGE := 4
+const RESUME_GRACE := 0.45
 
 var hp := 30
 var max_hp := 30
@@ -19,6 +20,8 @@ var attack_cooldown := 1.1
 ## true = 投掷假人（远程飞行物）
 var ranged := false
 var projectile_speed := 150.0
+## true = 测试定身：不移动、不蓄力、不出手，但仍可被玩家命中。
+var ai_frozen := false
 
 var facing := -1
 var dead := false
@@ -55,6 +58,13 @@ func _physics_process(delta: float) -> void:
     _attack_cd = maxf(_attack_cd - delta, 0.0)
     _stagger_t = maxf(_stagger_t - delta, 0.0)
     _flash_t = maxf(_flash_t - delta, 0.0)
+
+    if ai_frozen:
+        _cancel_attack()
+        velocity = Vector2.ZERO
+        queue_redraw()
+        return
+
     if not is_on_floor():
         velocity.y += GRAVITY * delta
 
@@ -163,6 +173,25 @@ func is_striking() -> bool:
     return _strike_t > 0.0 and not _strike_done
 
 
+func _cancel_attack() -> void:
+    _windup = -1.0
+    _strike_t = 0.0
+    _strike_done = true
+
+
+func set_ai_frozen(frozen: bool) -> void:
+    if dead or ai_frozen == frozen:
+        return
+    ai_frozen = frozen
+    if ai_frozen:
+        _cancel_attack()
+        velocity = Vector2.ZERO
+    else:
+        # 解冻后先缓冲一下，避免贴脸恢复的瞬间就出手。
+        _attack_cd = maxf(_attack_cd, RESUME_GRACE)
+    queue_redraw()
+
+
 func can_strike_point(point: Vector2) -> bool:
     if not is_striking():
         return false
@@ -182,9 +211,10 @@ func on_clash(from_pos: Vector2) -> void:
     _strike_done = true
     _stagger_t = maxf(_stagger_t, 0.25)
     var dir := 1 if global_position.x >= from_pos.x else -1
-    velocity.x = dir * 180.0
-    if is_on_floor():
-        velocity.y = -60.0
+    if not ai_frozen:
+        velocity.x = dir * 180.0
+        if is_on_floor():
+            velocity.y = -60.0
     _flash_t = 0.1
     hp -= CLASH_DAMAGE
     if hp <= 0:
@@ -199,9 +229,10 @@ func take_damage(amount: int, dir: int, knockback: float, face: int) -> void:
     hp -= amount
     _flash_t = 0.1
     GameState.add_offering(face, 1)
-    velocity.x = dir * knockback
-    if is_on_floor():
-        velocity.y = -70.0
+    if not ai_frozen:
+        velocity.x = dir * knockback
+        if is_on_floor():
+            velocity.y = -70.0
     if hp <= 0:
         _die(true, face)
         return
@@ -236,6 +267,8 @@ func _draw() -> void:
     var body := Color(0.38, 0.33, 0.48) if ranged else Color(0.36, 0.34, 0.33)
     if _flash_t > 0.0:
         body = Color(1.0, 1.0, 1.0)
+    elif ai_frozen:
+        body = Color(0.35, 0.54, 0.62) if ranged else Color(0.36, 0.52, 0.56)
     elif _windup >= 0.0:
         # 预警：红白（远程：紫白）脉冲，越接近出手闪得越快
         var pulse := 0.5 + 0.5 * sin(_windup * 70.0)

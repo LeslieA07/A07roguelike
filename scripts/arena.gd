@@ -6,6 +6,7 @@ const DOOR_X := 436.0
 
 var player: Player
 var _font: SystemFont
+var _bots_passive := false
 
 
 func _ready() -> void:
@@ -25,6 +26,8 @@ func _ready() -> void:
     caster.speed = 38.0
     caster.position = Vector2(414.0, 210.0)
     add_child(caster)
+    if _bots_passive:
+        set_bots_passive(true)
     queue_redraw()
 
 
@@ -55,6 +58,27 @@ func _build_static() -> void:
 
 func is_at_exit(px: float) -> bool:
     return px > DOOR_X
+
+
+func are_bots_passive() -> bool:
+    return _bots_passive
+
+
+func set_bots_passive(passive: bool) -> void:
+    ## 测试用总开关：定身全部假人并收掉已射出的敌方光弹；玩家方飞行物不受影响。
+    _bots_passive = passive
+    if not is_inside_tree():
+        return
+    for node in get_tree().get_nodes_in_group("enemies"):
+        var enemy := node as DummyEnemy
+        if enemy != null:
+            enemy.set_ai_frozen(passive)
+    if passive:
+        for node in get_tree().get_nodes_in_group("projectiles"):
+            var projectile := node as Projectile
+            if projectile != null and projectile.team == Projectile.Team.ENEMY:
+                projectile.set_physics_process(false)
+                projectile.queue_free()
 
 
 func _draw() -> void:
