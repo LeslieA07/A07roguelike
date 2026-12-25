@@ -175,6 +175,29 @@ def make_warn() -> None:
     _write("warn", [t * _env(i, n, 0.002, 2.0) for i, t in enumerate(tone)], gain=0.4)
 
 
+def _make_charge_chime(name: str, seconds: float, voices: tuple[tuple[float, float, float], ...], seed: int) -> None:
+    n = _length(seconds)
+    out = [0.0] * n
+    for freq, amp, decay in voices:
+        for i in range(n):
+            attack = min(1.0, i / (RATE * 0.004))
+            out[i] += amp * attack * math.sin(2.0 * math.pi * freq * i / RATE) * math.exp(-i / (RATE * decay))
+    shimmer = _lowpass(_noise(n, seed), 0.35)
+    for i in range(n):
+        out[i] += shimmer[i] * 0.12 * math.exp(-i / (RATE * 0.035))
+    _write(name, out, gain=0.6)
+
+
+def make_charge_ready() -> None:
+    # 一段：较短、清亮的双音提示。
+    _make_charge_chime("charge_ready", 0.24, ((659.25, 0.46, 0.085), (987.77, 0.38, 0.070), (1318.51, 0.24, 0.052)), 83)
+
+
+def make_charge_max() -> None:
+    # 二段：更亮、更长的三和弦加高八度泛音，听感明显高过一段。
+    _make_charge_chime("charge_max", 0.38, ((783.99, 0.38, 0.14), (1046.5, 0.36, 0.12), (1567.98, 0.30, 0.095), (2093.0, 0.20, 0.07), (2637.0, 0.12, 0.05)), 89)
+
+
 def main() -> None:
     make_swing("swing_devout", 0.18, 3, 0.12)
     make_swing("swing_defiant", 0.11, 5, 0.3)
@@ -189,6 +212,8 @@ def main() -> None:
     make_offering()
     make_door()
     make_warn()
+    make_charge_ready()
+    make_charge_max()
 
 
 if __name__ == "__main__":

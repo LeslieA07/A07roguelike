@@ -23,17 +23,20 @@ const DOOR_TEXT_MIN_TIME := 0.8
 const DOOR_RETURN_FADE_TIME := 0.5
 const CAME_BACK_TIME := 3.6
 
-## 当前灰盒测试场里真正可按出来的操作（v0.2 力法杖 / 双刀重做后）。
+## 当前灰盒测试场里真正可按出来的操作（含顺面双段蓄力 / 逆面蓄力突刺）。
 const HELP_LINES: Array[String] = [
-	"移动  A/D / ←→    跳跃  空格    冲刺  Shift    换面  Q",
-	"普攻  鼠标左键 / J    长按左键 = 重击    交互  F    重开  R",
-	"顺面：左键挥斧 · 长按重击 · 右键/K 按住格挡 · E 杖芒贯穿",
-	"逆面：左键双刀 · 长按重斩 · 右键/K 瞬发弹刀 · E 旋刃",
-	"偏执每 2.5 秒 +1 层（上限 5），换面清空并内爆；局内 Esc 回大厅",
+	"移动 A/D ←→  跳跃 空格  冲刺 Shift  换面 Q  交互 F  重开 R",
+	"普攻/重击  鼠标左键 或 J：点按普攻，长按蓄力",
+	"顺面：先挥斧，随后蓄力；一/二段闪光，二段伤害最高",
+	"　　　蓄力中仍可移动但会减速 · E 杖芒贯穿",
+	"逆面：长按立刻蓄力（红光）并加速拖尾；松开向前突刺",
+	"　　　下一刀强化；右键/K 弹刀 · E 旋刃",
+	"偏执每 2.5 秒 +1 层（上限 5）；换面清空内爆；Esc 回大厅",
 ]
 const HELP_NOTE_LINES: Array[String] = [
-	"弹刀可弹近战与飞行物，按空硬直；拼刀双方各掉 4 血",
-	"完美格挡 0.18 秒；弹刀 / 完美格挡成功 +4 祭品并硬直敌人",
+	"蓄力条在右上：顺面一/二段闪金光，逆面成形闪红光",
+	"蓄力时角色与界面会抖；逆面拖尾加速，重击/强化斩震屏",
+	"弹刀可弹近战/飞行物，按空硬直；完美格挡 0.18 秒 +4 祭品",
 	"大厅：A/D 走动，F 交互，Q 翻面；找老祭司领恩典、小贩买赎罪券",
 ]
 
@@ -402,13 +405,13 @@ class Overlay extends Node2D:
 		var y := 82.0
 		for line in Home.HELP_LINES:
 			draw_string(home._font_body, Vector2(104, y), line, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Color(0.88, 0.84, 0.76))
-			y += 14.0
+			y += 13.0
 		draw_rect(Rect2(104, y - 3, 272, 1), Color(0.42, 0.35, 0.25, 0.4))
 		y += 12.0
 		for line in Home.HELP_NOTE_LINES:
 			draw_string(home._font_body, Vector2(104, y), line, HORIZONTAL_ALIGNMENT_LEFT, -1, 8, Color(0.72, 0.64, 0.54, 0.95))
-			y += 12.0
-		_text(home._font_body, "按任意键或点击关闭", 240.0, 230.0, 8, Color(0.62, 0.58, 0.50, 0.85))
+			y += 11.0
+		_text(home._font_body, "按任意键或点击关闭", 240.0, 231.0, 8, Color(0.62, 0.58, 0.50, 0.85))
 
 	func _draw_door_text() -> void:
 		draw_rect(Rect2(0, 0, 480, 270), Color(0.02, 0.018, 0.015))

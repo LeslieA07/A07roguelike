@@ -1,13 +1,17 @@
 extends Camera2D
 class_name GameCamera
 ## 灰盒镜头：固定取景整个 480×270 房间，只负责轻震。
-## 震动按真实时间衰减（命中停顿期间也不会卡住），并按整像素取整，避免像素画面发虚。
+## 用低频阻尼摆动代替逐帧随机白噪声：约 5–6.5 Hz、真实时间衰减、整像素取整。
+## 每次冲击只摆一到两下就收住，避免连续命中时镜头高频乱颤。
 
 const BASE_POSITION := Vector2(240.0, 135.0)
+const SHAKE_FREQ_X := 34.0
+const SHAKE_FREQ_Y := 41.0
 
 var _shake_end_ms := 0
 var _shake_total_ms := 1
 var _shake_strength := 0.0
+var _shake_serial := 0
 
 
 func _ready() -> void:
@@ -17,22 +21,28 @@ func _ready() -> void:
 
 
 func shake(strength: float, duration: float) -> void:
+	if strength <= 0.0 or duration <= 0.0:
+		return
 	var now := Time.get_ticks_msec()
 	var total := maxi(1, int(duration * 1000.0))
 	var end_ms := now + total
-	if now >= _shake_end_ms:
+	# 更重或已结束的冲击接管本次摆动；较轻的余震不会打断正在展开的主震。
+	if now >= _shake_end_ms or strength >= _shake_strength:
 		_shake_strength = strength
 		_shake_total_ms = total
 		_shake_end_ms = end_ms
-	else:
-		# 已有震动时取更强的那次，并延长到更晚的结束时间
-		_shake_strength = maxf(_shake_strength, strength)
-		_shake_total_ms = maxi(_shake_total_ms, end_ms - now)
-		_shake_end_ms = maxi(_shake_end_ms, end_ms)
+		_shake_serial += 1
 
 
 func is_shaking() -> bool:
 	return Time.get_ticks_msec() < _shake_end_ms
+
+
+func _shake_envelope(now: int) -> float:
+	if now >= _shake_end_ms:
+		return 0.0
+	var remaining := clampf(float(_shake_end_ms - now) / float(maxi(1, _shake_total_ms)), 0.0, 1.0)
+	return remaining * (0.60 + 0.40 * remaining)
 
 
 func _process(_delta: float) -> void:
@@ -41,7 +51,12 @@ func _process(_delta: float) -> void:
 	if remaining <= 0:
 		offset = Vector2.ZERO
 		return
-	var ratio := clampf(float(remaining) / float(maxi(1, _shake_total_ms)), 0.0, 1.0)
-	var offset_f := Vector2(randf_range(-1.0, 1.0), randf_range(-1.0, 1.0)) * _shake_strength * ratio
+	var elapsed := float(maxi(_shake_total_ms - remaining, 0)) / 1000.0
+	var env := _shake_envelope(now)
+	var serial := float(_shake_serial)
+	var side := 1.0 if _shake_serial % 2 == 0 else -1.0
+	var wave_x := (cos(elapsed * SHAKE_FREQ_X) * 0.76 + sin(elapsed * 21.0 + serial * 0.7) * 0.24) * side
+	var wave_y := cos(elapsed * SHAKE_FREQ_Y + serial * 0.55) * 0.66 + sin(elapsed * 25.0 + serial * 0.35) * 0.20
+	var offset_f := Vector2(wave_x, wave_y * 0.78) * _shake_strength * env
 	# 整像素取整：像素画面在亚像素位移下会抖动发虚
 	offset = Vector2(roundf(offset_f.x), roundf(offset_f.y))

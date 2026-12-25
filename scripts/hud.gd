@@ -1,7 +1,10 @@
 extends CanvasLayer
 class_name GrayboxHud
-## 局内 HUD（v0.2）：
-## 左上角只留血条 + 偏执；底部中间是祭品计数（按个数累计，带 +N 飘字）；右下角是 E 技能冷却。
+## 局内 HUD：
+## 左上角是血条 + 偏执；底部中间是祭品计数（按个数累计，带 +N 飘字）；右下角是 E 技能冷却。
+## 右上角的蓄力条显示顺面段数 / 逆面强化待发。
+## 整组 HUD 像挂在同一副弹簧支架上：受击 / 重击时先向内一沉再回弹；玩家起跳时血条向上弹起，落地时向下轻压。
+## 血条另有受击延迟残血与短暂亮边，反馈节奏参考《守望先锋》的惯性 HUD，而不是逐帧随机乱跳。
 ## 每满 100 祭品触发全屏「献祭」短闪与提示；局末/重开提示显示在横幅里。
 
 
@@ -17,6 +20,51 @@ class Floater:
 class HudCanvas extends Control:
     const OFFERING_FLASH_TIME := 1.3
     const FLOAT_LIFE := 0.9
+    const CHARGE_UI_FADE_SPEED := 9.0
+    const HP_LAG_HOLD := 0.32
+    const HP_LAG_DRAIN_SPEED := 0.55
+
+    class UiSpring:
+        ## 像素 HUD 的二阶弹簧：位置连续演化，绘制时再取整到像素。
+        ## 用速度冲量驱动（kick），不靠逐帧随机数，所以每次回弹都有清楚的起势、过冲与收束。
+        var pos := Vector2.ZERO
+        var vel := Vector2.ZERO
+        var stiffness := 160.0
+        var damping := 13.0
+        var max_shift := 7.0
+
+        func _init(p_stiffness: float, p_damping: float, p_max_shift: float) -> void:
+            stiffness = p_stiffness
+            damping = p_damping
+            max_shift = p_max_shift
+
+        func kick(impulse: Vector2) -> void:
+            vel = (vel + impulse).limit_length(420.0)
+
+        func advance(delta: float) -> void:
+            if not active():
+                return
+            var left := delta
+            while left > 0.000001:
+                var h := minf(left, 1.0 / 120.0)
+                vel += (-stiffness * pos - damping * vel) * h
+                pos += vel * h
+                left -= h
+            if pos.length() > max_shift:
+                var normal := pos.normalized()
+                pos = normal * max_shift
+                var outward := vel.dot(normal)
+                if outward > 0.0:
+                    vel -= normal * outward
+            if pos.length_squared() < 0.0081 and vel.length_squared() < 0.36:
+                pos = Vector2.ZERO
+                vel = Vector2.ZERO
+
+        func active() -> bool:
+            return pos != Vector2.ZERO or vel != Vector2.ZERO
+
+        func pixel_offset() -> Vector2:
+            return Vector2(roundf(pos.x), roundf(pos.y))
 
     var _font: SystemFont
     var _player: Player
@@ -25,15 +73,107 @@ class HudCanvas extends Control:
     var _offering_timer := 0.0
     var _shown_total := 0
     var _floaters: Array[Floater] = []
+    var _vitals_spring: UiSpring
+    var _skill_spring: UiSpring
+    var _offering_spring: UiSpring
+    var _charge_spring: UiSpring
+    var _vitals_offset := Vector2.ZERO
+    var _skill_offset := Vector2.ZERO
+    var _offering_offset := Vector2.ZERO
+    var _charge_offset := Vector2.ZERO
+    var _charge_ui_alpha := 0.0
+    var _charge_view_charging := false
+    var _charge_view_defiant := false
+    var _charge_view_empowered_ready := false
+    var _charge_view_stage := 0
+    var _charge_view_flash := 0.0
+    var _charge_view_progress := 0.0
+    var _ui_time := 0.0
+    var _kick_serial := 0
+    var _tracking_player := false
+    var _was_on_floor := true
+    var _airborne_from_jump := false
+    var _jump_bounce_count := 0
+    var _land_bounce_count := 0
+    var _last_hp := -1
+    var _last_max_hp := -1
+    var _last_hp_ratio := 1.0
+    var _hp_lag_ratio := 1.0
+    var _hp_lag_hold := 0.0
+    var _hp_flash := 0.0
 
     func _ready() -> void:
         size = Vector2(480, 270)
         _font = SystemFont.new()
         _font.font_names = PackedStringArray(["Microsoft YaHei", "SimHei", "Noto Sans CJK SC", "PingFang SC", "sans-serif"])
+        _vitals_spring = UiSpring.new(160.0, 12.6, 8.0)
+        _skill_spring = UiSpring.new(175.0, 14.4, 5.0)
+        _offering_spring = UiSpring.new(170.0, 14.4, 5.0)
+        _charge_spring = UiSpring.new(150.0, 12.2, 7.0)
         _shown_total = GameState.offering_total
         EventBus.run_event.connect(_on_run_event)
         EventBus.altar_offering.connect(_on_altar_offering)
         EventBus.offering_changed.connect(_on_offering_changed)
+        Juice.ui_shake_requested.connect(_on_ui_shake)
+
+    func _on_ui_shake(strength: float, _duration: float) -> void:
+        if strength <= 0.0 or _duration <= 0.0:
+            return
+        # 一次冲击只给整组 HUD 一个方向一致的冲量：上面两块向下沉，底部两块向上托，回弹交给弹簧。
+        # 不同模块的刚度略有差异，所以有层次，但不会各自以几十赫兹乱跳。
+        var power := clampf(strength, 0.0, 6.0)
+        var side := 1.0 if _kick_serial % 2 == 0 else -1.0
+        _kick_serial += 1
+        _vitals_spring.kick(Vector2(side * power * 9.0, power * 19.0))
+        _charge_spring.kick(Vector2(side * power * 10.0, power * 18.0))
+        _offering_spring.kick(Vector2(side * power * 5.5, -power * 13.0))
+        _skill_spring.kick(Vector2(side * power * 5.0, -power * 12.0))
+
+    func _update_ui_shake_offsets() -> void:
+        _vitals_offset = _vitals_spring.pixel_offset()
+        _skill_offset = _skill_spring.pixel_offset()
+        _offering_offset = _offering_spring.pixel_offset()
+        _charge_offset = _charge_spring.pixel_offset()
+
+    func ui_offsets() -> Dictionary:
+        return {
+            "vitals": _vitals_offset,
+            "skill": _skill_offset,
+            "offering": _offering_offset,
+            "charge": _charge_offset,
+        }
+
+    func is_ui_shaking() -> bool:
+        return _vitals_spring.active() or _skill_spring.active() or _offering_spring.active() or _charge_spring.active()
+
+    func vitals_bounce_offset() -> Vector2:
+        return _vitals_spring.pos
+
+    func vitals_bounce_velocity() -> Vector2:
+        return _vitals_spring.vel
+
+    func jump_bounce_count() -> int:
+        return _jump_bounce_count
+
+    func land_bounce_count() -> int:
+        return _land_bounce_count
+
+    func hp_lag_ratio() -> float:
+        return _hp_lag_ratio
+
+    func charge_meter_visible() -> bool:
+        return _charge_ui_alpha > 0.01
+
+    func charge_meter_view() -> Dictionary:
+        ## 蓄力条正在绘制的内容；淡出时保留释放前最后一帧，避免空条又写着「蓄力中」。
+        return {
+            "charging": _charge_view_charging,
+            "defiant": _charge_view_defiant,
+            "empowered_ready": _charge_view_empowered_ready,
+            "stage": _charge_view_stage,
+            "flash": _charge_view_flash,
+            "progress": _charge_view_progress,
+        }
 
     func _on_run_event(text: String) -> void:
         _banner = text
@@ -56,6 +196,29 @@ class HudCanvas extends Control:
         _shown_total = total
 
     func _process(delta: float) -> void:
+        # 弹簧 UI 与蓄力条淡入淡出走真实时间：命中停顿期间界面仍会按自己的节奏回弹，不跟着世界冻结。
+        var real_delta := delta / maxf(Engine.time_scale, 0.05)
+        _ui_time += real_delta
+        var step_delta := minf(real_delta, 0.05)
+        if not is_instance_valid(_player):
+            _player = get_tree().get_first_node_in_group("player") as Player
+            if is_instance_valid(_player):
+                _init_player_tracking()
+        if is_instance_valid(_player):
+            if not _tracking_player:
+                _init_player_tracking()
+            _track_player_motion()
+            _track_vitals(step_delta)
+        _vitals_spring.advance(step_delta)
+        _skill_spring.advance(step_delta)
+        _offering_spring.advance(step_delta)
+        _charge_spring.advance(step_delta)
+        _update_ui_shake_offsets()
+        _hp_flash = maxf(_hp_flash - step_delta * 3.6, 0.0)
+        var showing_charge := is_instance_valid(_player) and (_player.is_charging() or _player.empowered_light_ready())
+        if showing_charge:
+            _capture_charge_view()
+        _charge_ui_alpha = move_toward(_charge_ui_alpha, 1.0 if showing_charge else 0.0, real_delta * CHARGE_UI_FADE_SPEED)
         _banner_timer = maxf(_banner_timer - delta, 0.0)
         _offering_timer = maxf(_offering_timer - delta, 0.0)
         var i := _floaters.size() - 1
@@ -64,16 +227,90 @@ class HudCanvas extends Control:
             if _floaters[i].t >= FLOAT_LIFE:
                 _floaters.remove_at(i)
             i -= 1
-        if not is_instance_valid(_player):
-            _player = get_tree().get_first_node_in_group("player") as Player
         queue_redraw()
+
+    func _capture_charge_view() -> void:
+        _charge_view_charging = _player.is_charging()
+        _charge_view_defiant = _player.face == Player.Face.DEFIANT
+        _charge_view_empowered_ready = _player.empowered_light_ready()
+        _charge_view_stage = _player.charge_stage()
+        _charge_view_flash = _player.charge_flash_strength() if _charge_view_charging else 0.0
+        _charge_view_progress = clampf(_player.charge_progress(), 0.0, 1.0) if _charge_view_charging else 1.0
+
+    func _init_player_tracking() -> void:
+        _tracking_player = true
+        _was_on_floor = _player.is_on_floor()
+        _airborne_from_jump = false
+        _last_hp = _player.hp
+        _last_max_hp = _player.max_hp
+        _last_hp_ratio = _current_hp_ratio()
+        _hp_lag_ratio = _last_hp_ratio
+        _hp_lag_hold = 0.0
+        _hp_flash = 0.0
+
+    func _current_hp_ratio() -> float:
+        return clampf(float(_player.hp) / float(maxf(_player.max_hp, 1)), 0.0, 1.0)
+
+    func _track_player_motion() -> void:
+        # 只在「主动离地起跳 / 跳起后真正落地」时触发惯性，受伤弹起、走下台阶不会误判成跳跃。
+        var floor_now := _player.is_on_floor()
+        if _player.state == Player.State.DEAD:
+            _airborne_from_jump = false
+            _was_on_floor = floor_now
+            return
+        if _was_on_floor and not floor_now and _player.velocity.y < -100.0:
+            _airborne_from_jump = true
+            _jump_bounce_count += 1
+            _vitals_spring.kick(Vector2(0.0, -112.0))
+            _charge_spring.kick(Vector2(0.0, -32.0))
+            _offering_spring.kick(Vector2(0.0, -26.0))
+            _skill_spring.kick(Vector2(0.0, -24.0))
+        elif _airborne_from_jump and floor_now:
+            _airborne_from_jump = false
+            _land_bounce_count += 1
+            _vitals_spring.kick(Vector2(0.0, 74.0))
+        _was_on_floor = floor_now
+
+    func _track_vitals(real_delta: float) -> void:
+        var hp_ratio := _current_hp_ratio()
+        var max_hp_now := _player.max_hp
+        if max_hp_now != _last_max_hp:
+            _hp_lag_ratio = hp_ratio
+            _hp_lag_hold = 0.0
+        elif _player.hp < _last_hp:
+            # 掉血：旧血量的差值先留作一条暖色残条，随后才慢慢排空；血条本体同步向下沉一下。
+            _hp_lag_ratio = maxf(_hp_lag_ratio, _last_hp_ratio)
+            _hp_lag_hold = HP_LAG_HOLD
+            _hp_flash = 1.0
+            var loss := clampf(float(_last_hp - _player.hp) / maxf(float(max_hp_now), 1.0), 0.0, 1.0)
+            _vitals_spring.kick(Vector2(0.0, 34.0 + 48.0 * sqrt(loss)))
+        if _hp_lag_ratio > hp_ratio:
+            if _hp_lag_hold > 0.0:
+                _hp_lag_hold = maxf(_hp_lag_hold - real_delta, 0.0)
+            else:
+                _hp_lag_ratio = maxf(hp_ratio, _hp_lag_ratio - real_delta * HP_LAG_DRAIN_SPEED)
+        else:
+            _hp_lag_ratio = hp_ratio
+        _last_hp = _player.hp
+        _last_max_hp = max_hp_now
+        _last_hp_ratio = hp_ratio
 
     func _draw() -> void:
         if is_instance_valid(_player):
+            draw_set_transform(_vitals_offset, 0.0, Vector2.ONE)
             _draw_vitals()
+            draw_set_transform(_skill_offset, 0.0, Vector2.ONE)
             _draw_skill_hint()
-        _draw_offering_counter()
-        _draw_floaters()
+            draw_set_transform(_offering_offset, 0.0, Vector2.ONE)
+            _draw_offering_counter()
+            _draw_floaters()
+            draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+            _draw_charge_meter()
+        else:
+            draw_set_transform(_offering_offset, 0.0, Vector2.ONE)
+            _draw_offering_counter()
+            _draw_floaters()
+            draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
         if _banner_timer > 0.0 and _banner != "":
             draw_rect(Rect2(0, 104, 480, 34), Color(0.0, 0.0, 0.0, 0.72))
@@ -96,8 +333,15 @@ class HudCanvas extends Control:
         draw_rect(Rect2(8, 8, 164, 1), Color(accent.r, accent.g, accent.b, 0.7))
 
         var hp_ratio := clampf(float(_player.hp) / float(maxf(_player.max_hp, 1)), 0.0, 1.0)
+        var lag_ratio := clampf(_hp_lag_ratio, hp_ratio, 1.0)
         draw_rect(Rect2(14, 14, 124, 8), Color(0.15, 0.13, 0.12))
-        draw_rect(Rect2(14, 14, 124.0 * hp_ratio, 8), Color(0.86, 0.82, 0.72))
+        if lag_ratio > hp_ratio + 0.002:
+            draw_rect(Rect2(14, 14, 124.0 * lag_ratio, 8), Color(0.96, 0.55, 0.29, 0.95))
+            draw_rect(Rect2(14.0 + 124.0 * lag_ratio - 1.0, 14, 1.0, 8), Color(1.0, 0.91, 0.74, 0.92))
+        draw_rect(Rect2(14, 14, 124.0 * hp_ratio, 8), Color(0.90, 0.86, 0.76))
+        if _hp_flash > 0.0:
+            draw_rect(Rect2(14, 14, 124.0 * hp_ratio, 8), Color(1.0, 0.96, 0.84, 0.50 * _hp_flash))
+            draw_rect(Rect2(14, 14, 124, 1), Color(1.0, 0.96, 0.86, 0.55 * _hp_flash))
         draw_rect(Rect2(14, 22, 124, 1), Color(accent.r, accent.g, accent.b, 0.55))
         draw_string(_font, Vector2(143, 22), "%d/%d" % [_player.hp, _player.max_hp], HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Color(0.92, 0.88, 0.80))
 
@@ -135,6 +379,87 @@ class HudCanvas extends Control:
             var pos := Vector2(0, y)
             draw_string_outline(_font, pos, text, HORIZONTAL_ALIGNMENT_CENTER, 480, 11, 2, Color(0.05, 0.04, 0.03, 0.8 * alpha))
             draw_string(_font, pos, text, HORIZONTAL_ALIGNMENT_CENTER, 480, 11, Color(1.0, 0.86, 0.48, alpha))
+
+    func _draw_charge_meter() -> void:
+        # 顺面：蓄力条 + 一段刻度 + 二段满蓄扫光；逆面：触发即完成，松开后切到「强化普攻待发」。
+        if _charge_ui_alpha <= 0.01:
+            return
+        var a := _charge_ui_alpha
+        var charging := _charge_view_charging
+        var defiant := _charge_view_defiant
+        var stage := _charge_view_stage
+        var flash := _charge_view_flash
+        var pulse := 0.5 + 0.5 * sin(_ui_time * 8.0)
+        var accent := Color(0.96, 0.76, 0.36)
+        var title := "顺面 · 蓄力"
+        var status := "蓄力中"
+        var footer := "松开释放 · 二段伤害最高"
+        var ready := false
+        if defiant:
+            accent = Color(1.0, 0.49, 0.25)
+            ready = true
+            if charging:
+                title = "逆面 · 蓄力"
+                status = "蓄力完成"
+                footer = "松开突刺 · 强化普攻已待发" if _charge_view_empowered_ready else "松开突刺 · 下一击普攻强化"
+            else:
+                title = "逆面 · 强化普攻"
+                status = "待发"
+                footer = "下一次左键释放强化斩"
+        elif charging:
+            if stage >= 2:
+                accent = Color(1.0, 0.91, 0.62)
+                status = "二段 · 满蓄"
+                ready = true
+            elif stage == 1:
+                accent = Color(1.0, 0.82, 0.44)
+                status = "一段"
+                ready = true
+        if ready:
+            accent = accent.lerp(Color(1.0, 0.97, 0.85), 0.12 + 0.18 * pulse)
+        if flash > 0.0:
+            accent = accent.lerp(Color(1.0, 0.98, 0.88), 0.72 * flash)
+        accent.a = 1.0
+        # 放在右上角留白区：不遮挡角色、敌人、挥砍弧光与突刺拖尾。
+        var panel := Rect2(296.0, 8.0, 176.0, 44.0)
+        var bar_x := 306.0
+        var bar_w := 156.0
+        draw_set_transform(_charge_offset, 0.0, Vector2.ONE)
+        draw_rect(panel, Color(0.045, 0.038, 0.032, 0.82 * a))
+        draw_rect(panel, Color(accent.r, accent.g, accent.b, (0.58 + 0.32 * pulse if ready else 0.45) * a), false, 1.0)
+        draw_rect(Rect2(panel.position.x, panel.position.y, panel.size.x, 2.0), Color(accent.r, accent.g, accent.b, 0.88 * a))
+        if flash > 0.0:
+            draw_rect(panel.grow(1.5 + 2.5 * flash), Color(accent.r, accent.g, accent.b, 0.58 * flash * a), false, 1.0)
+        draw_string(_font, Vector2(bar_x, 22), title, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Color(1.0, 0.95, 0.86, a))
+        var status_color := Color(accent.r, accent.g, accent.b, a) if ready else Color(0.86, 0.80, 0.69, a)
+        draw_string(_font, Vector2(bar_x, 22), status, HORIZONTAL_ALIGNMENT_RIGHT, bar_w, 9, status_color)
+        draw_rect(Rect2(bar_x, 28, bar_w, 7), Color(0.13, 0.11, 0.09, 0.96 * a))
+        var progress := _charge_view_progress if charging else (1.0 if ready else 0.0)
+        var filled := bar_w * progress
+        if filled > 0.0:
+            draw_rect(Rect2(bar_x, 29, filled, 5), Color(accent.r, accent.g, accent.b, 0.96 * a))
+        if charging and not defiant and stage < 2:
+            draw_rect(Rect2(bar_x, 29, filled, 1), Color(1.0, 0.98, 0.86, 0.52 * a))
+        if not defiant:
+            var tick_x := bar_x + bar_w * Player.AXE_CHARGE_STAGE_1 / Player.AXE_CHARGE_STAGE_2
+            draw_rect(Rect2(roundf(tick_x), 27, 1, 9), Color(0.93, 0.86, 0.70, 0.55 * a))
+        # 满蓄 / 逆面亮条：一条沿进度条扫过的高光。
+        var full_ready := ready and (defiant or stage >= 2)
+        if full_ready and filled > 0.0:
+            var sweep := fmod(_ui_time * 68.0, bar_w + 24.0) - 12.0
+            var shim_y := 29.0 if charging and flash >= 0.15 else 32.0
+            var shim_h := 5.0 if shim_y == 29.0 else 2.0
+            var x_start := maxf(bar_x, bar_x + sweep)
+            var x_end := minf(bar_x + filled, bar_x + sweep + 18.0)
+            if x_end > x_start:
+                var shimmer_alpha := clampf(0.36 + 0.30 * pulse + 0.25 * flash, 0.0, 0.9)
+                draw_rect(Rect2(x_start, shim_y, x_end - x_start, shim_h), Color(1.0, 0.98, 0.88, shimmer_alpha * a))
+        if flash > 0.0:
+            draw_rect(Rect2(bar_x, 29, filled, 5), Color(1.0, 0.98, 0.88, 0.56 * flash * a))
+            draw_rect(Rect2(bar_x - 3.0, 26, 3, 11), Color(accent.r, accent.g, accent.b, 0.70 * flash * a))
+            draw_rect(Rect2(bar_x + bar_w, 26, 3, 11), Color(accent.r, accent.g, accent.b, 0.70 * flash * a))
+        draw_string(_font, Vector2(bar_x, 45), footer, HORIZONTAL_ALIGNMENT_LEFT, -1, 8, Color(0.82 + 0.08 * flash, 0.75 + 0.08 * flash, 0.64 + 0.08 * flash, 0.96 * a))
+        draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
     func _draw_skill_hint() -> void:
         # 右下角：E 技能与冷却（不影响左上角只留血条与偏执）

@@ -1,6 +1,8 @@
 extends Node
-## 手感工具：命中停顿 + 镜头震动入口。
+## 手感工具：命中停顿 + 镜头震动 + HUD 抖动广播。
 ## 命中停顿用 Engine.time_scale 实现，用真实时间（msec）计时，避免被自身拖慢。
+
+signal ui_shake_requested(strength: float, duration: float)
 
 const HITSTOP_SCALE := 0.05
 
@@ -26,6 +28,13 @@ func shake(strength: float, duration: float) -> void:
 	var camera := viewport.get_camera_2d()
 	if camera != null and camera.has_method("shake"):
 		camera.shake(strength, duration)
+
+
+## HUD 自己决定哪些模块跟着晃、晃多少像素；这里只广播冲击强度。
+func ui_shake(strength: float, duration: float) -> void:
+	if strength <= 0.0 or duration <= 0.0:
+		return
+	ui_shake_requested.emit(strength, duration)
 
 
 func reset() -> void:

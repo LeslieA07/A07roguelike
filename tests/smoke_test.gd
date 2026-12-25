@@ -20,6 +20,58 @@ func _wait_physics(frames: int) -> void:
         await get_tree().physics_frame
 
 
+func _hold_attack_until_charging(player: Player, max_frames: int = 50) -> bool:
+    if not Input.is_action_pressed("attack"):
+        Input.action_press("attack")
+    for i in max_frames:
+        await _wait_physics(1)
+        if player.is_charging():
+            return true
+    return false
+
+
+func _stage_dummy(target: DummyEnemy, pos: Vector2, hp: int) -> void:
+    target.hp = hp
+    target.position = pos
+    target.velocity = Vector2.ZERO
+    target._stagger_t = 0.0
+    target._windup = -1.0
+    target._windup_kind = "melee"
+    target._strike_t = 0.0
+    target._strike_done = true
+    target._attack_cd = 0.0
+    target.facing = -1
+
+
+func _reset_combat_test_state(player: Player) -> void:
+    player._invuln = 0.0
+    player.state = Player.State.NORMAL
+    player._attack_kind = ""
+    player._attack_cd = 0.0
+    player._heavy_cd = 0.0
+    player._skill_cd = 0.0
+    player._hold_armed = false
+    player._hold_consumed = false
+    player._hold_time = 0.0
+    player._charging = false
+    player._jitter = Vector2.ZERO
+    player._attack_empowered = false
+    player._empowered_shake_done = false
+    player._lunge_left = 0.0
+    player._recoil_t = 0.0
+    player._muzzle_t = 0.0
+    player._spin_shock_t = 0.0
+    player._axe_pending = -1.0
+    player._beam_pending = -1.0
+    player._spin_t = 0.0
+    player._hit_ids.clear()
+    player._trail_points.clear()
+    player._trail_ages.clear()
+    player.velocity = Vector2.ZERO
+    player.obsession_stacks = 0
+    player._obsession_timer = 0.0
+
+
 func _action_has_mouse_button(action: StringName, button: MouseButton) -> bool:
     for event in InputMap.action_get_events(action):
         if event is InputEventMouseButton and (event as InputEventMouseButton).button_index == button:
@@ -32,6 +84,42 @@ func _action_has_key(action: StringName, physical_keycode: int) -> bool:
         if event is InputEventKey and int((event as InputEventKey).physical_keycode) == physical_keycode:
             return true
     return false
+
+
+func _measure_charge_jitter(player: Player, stage: int) -> Dictionary:
+    ## 用 480 个采样模拟一秒：抖动应当按低频节拍跳变并保持整拍，而不是每帧都乱跳。
+    var saved_t := player._anim_t
+    var saved_stage := player._charge_stage
+    var saved_time := player._charge_time
+    var saved_face := player.face
+    var saved_charging := player._charging
+    player._charging = true
+    player.face = Player.Face.DEVOUT
+    player._charge_stage = stage
+    player._charge_time = 0.0
+    player._anim_t = 0.0
+    var previous := player.charge_jitter()
+    var changes := 0
+    var nonzero := 0
+    for i in range(1, 481):
+        player._anim_t = float(i) / 480.0
+        var value := player.charge_jitter()
+        if value != previous:
+            changes += 1
+            previous = value
+        if value != Vector2.ZERO:
+            nonzero += 1
+    player._anim_t = saved_t
+    player._charge_stage = saved_stage
+    player._charge_time = saved_time
+    player.face = saved_face
+    player._charging = saved_charging
+    return {"changes": changes, "nonzero": nonzero}
+
+
+func _advance_hud(hud_canvas: Variant, frames: int = 3, delta: float = 1.0 / 60.0) -> void:
+    for i in frames:
+        hud_canvas._process(delta)
 
 
 func _run() -> void:
@@ -91,10 +179,13 @@ func _run() -> void:
     _check(camera is GameCamera, "镜头已创建并生效")
     _check(Sfx.has_sound("hit") and Sfx.has_sound("parry") and Sfx.has_sound("offering"), "占位音效文件可加载")
     var has_hud := false
+    var hud_canvas = null
     for child in main.get_children():
         if child is GrayboxHud:
             has_hud = true
+            hud_canvas = child.get_child(0)
     _check(has_hud, "灰盒 HUD 已挂载")
+    _check(hud_canvas != null and hud_canvas.has_method("ui_offsets"), "HUD 抖动画布已就绪")
 
     var enemies: Array = get_tree().get_nodes_in_group("enemies")
     _check(enemies.size() == 4, "场上有 3 个近战假人和 1 个远程假人")
@@ -249,23 +340,43 @@ func _run() -> void:
     _check(player.face == Player.Face.DEVOUT, "换回顺面")
     _check(player.obsession_stacks == 0, "换面清空偏执")
 
-    # ---------- 长按左键 = 重击（真实输入轮询） ----------
+    # ---------- 长按左键 = 蓄力重击（真实输入轮询） ----------
     Juice.reset()
-    player._invuln = 0.0
-    player.state = Player.State.NORMAL
-    player._attack_kind = ""
-    player._attack_cd = 0.0
-    player._heavy_cd = 0.0
-    player._hold_armed = false
-    player._hold_time = 0.0
-    player._hold_consumed = false
+    for i in enemies.size():
+        if is_instance_valid(enemies[i]):
+            _stage_dummy(enemies[i], Vector2(410.0 + i * 12.0, 210.0), 30)
+    _reset_combat_test_state(player)
+    player.facing = 1
+    await _wait_physics(1)
     Input.action_press("attack")
     await _wait_physics(3)
     _check(player.state == Player.State.ATTACK and player._attack_kind == "axe_light", "按住左键起手先出普通挥斧")
-    await _wait_physics(24)
-    _check(player._heavy_cd > 0.0 and player._attack_kind == "axe", "长按左键接出挥斧重击")
+    var charge_started := false
+    for i in 40:
+        await _wait_physics(1)
+        if player.is_charging():
+            charge_started = true
+            break
+    _check(charge_started, "长按左键进入蓄力（不再瞬间出重击）")
+    _check(player._heavy_cd <= 0.0 and player._attack_kind == "", "蓄力期间重击尚未释放")
+    var stage1_flash_seen := false
+    for i in 30:
+        await _wait_physics(1)
+        if player.charge_stage() >= 1 and player.charge_flash_strength() > 0.0:
+            stage1_flash_seen = true
+            break
+    _check(stage1_flash_seen, "顺面长按到一段出现闪光提示")
+    _check(player._jitter != Vector2.ZERO and player.charge_jitter() != Vector2.ZERO, "蓄力时人物抖动")
+    var jitter_stage0 := _measure_charge_jitter(player, 0)
+    var jitter_stage2 := _measure_charge_jitter(player, 2)
+    _check(int(jitter_stage0["changes"]) >= 4 and int(jitter_stage0["changes"]) <= 10 and int(jitter_stage0["nonzero"]) == 480, "人物蓄力抖动是约 8 次/秒的低频节拍，不是逐帧高频乱颤")
+    _check(int(jitter_stage2["changes"]) > int(jitter_stage0["changes"]) and int(jitter_stage2["changes"]) <= 11, "二段蓄力抖动只略微加密到约 10 次/秒")
+    _check(hud_canvas.charge_meter_visible(), "蓄力时 HUD 显示蓄力条")
+    Juice.reset()
     Input.action_release("attack")
     await _wait_physics(2)
+    _check(not player.is_charging() and player._attack_kind == "axe" and player._heavy_stage >= 1, "松开左键释放蓄力重击并保留段数")
+    _check(player._heavy_cd > 0.0, "蓄力重击释放后进入冷却")
     _check(not player._hold_armed, "松开左键后清除长按蓄力")
 
     # ---------- 挥斧重击 ----------
@@ -291,6 +402,184 @@ func _run() -> void:
     await _wait_physics(10)
     _check(enemy.hp == 10, "挥斧重击命中（30 - 20 = 10）")
     _check(GameState.offering_total == offering_before + 1, "挥斧命中 +1 祭品")
+
+    # ---------- 顺面蓄力：仍可奔跑但减速、两段节奏、二段最高伤害 ----------
+    Juice.reset()
+    Input.action_release("attack")
+    Input.action_release("move_right")
+    await _wait_physics(2)
+    for i in enemies.size():
+        if is_instance_valid(enemies[i]):
+            _stage_dummy(enemies[i], Vector2(410.0 + i * 12.0, 210.0), 30)
+    _reset_combat_test_state(player)
+    player.facing = 1
+    await _wait_physics(1)
+    Input.action_press("move_right")
+    await _wait_physics(2)
+    var devout_normal_speed := absf(player.velocity.x)
+    Input.action_release("move_right")
+    await _wait_physics(1)
+    _check(devout_normal_speed > 100.0 and is_equal_approx(devout_normal_speed, Player.DEVOUT_SPEED * GameState.move_speed_mult()), "顺面基准奔跑速度")
+    var devout_charged := await _hold_attack_until_charging(player)
+    _check(devout_charged and player.charge_stage() == 0 and player.charge_flash_strength() <= 0.0, "顺面蓄力从零段开始，未到一段不闪光")
+    Input.action_press("move_right")
+    await _wait_physics(3)
+    var devout_charge_speed := absf(player.velocity.x)
+    Input.action_release("move_right")
+    await _wait_physics(1)
+    _check(devout_charge_speed > 30.0 and devout_charge_speed < devout_normal_speed, "顺面蓄力时仍能奔跑但明显减速")
+    _check(is_equal_approx(devout_charge_speed, devout_normal_speed * Player.DEVOUT_CHARGE_MOVE_MULT), "顺面蓄力奔跑为常速的 72%")
+    player._tick_charge(Player.AXE_CHARGE_STAGE_1 - player._charge_time + 0.001)
+    _check(player.charge_stage() == 1 and player.charge_flash_strength() > 0.95 and player._charge_flash_stage == 1, "顺面蓄到一段触发闪光提示")
+    _advance_hud(hud_canvas, 3)
+    _check(hud_canvas.is_ui_shaking() and hud_canvas.ui_offsets()["charge"] != Vector2.ZERO and hud_canvas.ui_offsets()["vitals"] != Vector2.ZERO, "蓄力闪光带动血条与蓄力条弹簧回弹")
+    player._tick_charge(Player.AXE_CHARGE_STAGE_2 - player._charge_time - 0.02)
+    _check(player.charge_stage() == 1, "一段后继续蓄力，达到二段前不会提前跳段")
+    player._tick_charge(0.05)
+    _check(player.charge_stage() == 2 and player.charge_flash_strength() > 0.95 and player._charge_flash_stage == 2, "顺面蓄到二段再次闪光提示")
+    await _wait_physics(22)
+    _check(player.charge_stage() == 2 and player.charge_progress() >= 0.999 and player.charge_flash_strength() < 0.2, "二段闪光回落后仍保持满蓄状态")
+    _stage_dummy(enemy, player.position + Vector2(30.0, 0.0), 60)
+    player._release_charge()
+    _check(not player.is_charging() and player._attack_kind == "axe" and player._heavy_stage == 2, "二段蓄满释放最高段重击")
+    _advance_hud(hud_canvas, 1)
+    var release_view: Dictionary = hud_canvas.charge_meter_view()
+    _check(bool(release_view["charging"]) and int(release_view["stage"]) == 2 and float(release_view["progress"]) >= 0.999, "二段重击释放后的淡出保留满蓄画面，不闪回成空条「蓄力中」")
+    await _wait_physics(10)
+    _check(enemy.hp == 25, "二段蓄力重击伤害最高（60 - 35 = 25）")
+    Input.action_release("attack")
+    await _wait_physics(2)
+    Juice.reset()
+    for i in enemies.size():
+        if is_instance_valid(enemies[i]):
+            _stage_dummy(enemies[i], Vector2(410.0 + i * 12.0, 210.0), 30)
+    _reset_combat_test_state(player)
+    player.facing = 1
+    await _wait_physics(1)
+    var devout_stage1_charged := await _hold_attack_until_charging(player)
+    _check(devout_stage1_charged and player.charge_stage() == 0, "顺面再次长按进入蓄力")
+    player._tick_charge(Player.AXE_CHARGE_STAGE_1 - player._charge_time + 0.001)
+    _check(player.charge_stage() == 1 and player.charge_flash_strength() > 0.95, "只蓄到一段时闪光不误报二段")
+    _stage_dummy(enemy, player.position + Vector2(30.0, 0.0), 60)
+    player._release_charge()
+    _check(player._attack_kind == "axe" and player._heavy_stage == 1, "一段蓄力松开释放一段重击")
+    await _wait_physics(10)
+    _check(enemy.hp == 34, "一段蓄力重击增伤（60 - 26 = 34），低于二段 35 点")
+    Input.action_release("attack")
+    await _wait_physics(2)
+    Juice.reset()
+
+    # ---------- 逆面蓄力：即刻闪光、增速拖尾、前突、强化下一次普攻 ----------
+    for i in enemies.size():
+        if is_instance_valid(enemies[i]):
+            _stage_dummy(enemies[i], Vector2(410.0 + i * 12.0, 210.0), 30)
+    _reset_combat_test_state(player)
+    player.facing = 1
+    await _wait_physics(1)
+    player._switch_cd = 0.0
+    player._switch_face()
+    _check(player.face == Player.Face.DEFIANT, "蓄力连段测试：换到逆面")
+    Juice.reset()
+    await _wait_physics(2)
+    Input.action_press("move_right")
+    await _wait_physics(2)
+    var defiant_normal_speed := absf(player.velocity.x)
+    Input.action_release("move_right")
+    await _wait_physics(1)
+    _check(defiant_normal_speed > devout_normal_speed and is_equal_approx(defiant_normal_speed, Player.DEFIANT_SPEED * GameState.move_speed_mult()), "逆面基准奔跑速度快于顺面")
+    Juice.reset()
+    var defiant_charged := await _hold_attack_until_charging(player)
+    _check(defiant_charged and player.is_charging() and player.charge_stage() == 1, "逆面长按左键直接触发一段蓄力")
+    _check(player.charge_flash_strength() > 0.7 and player._charge_flash_stage == 1, "逆面蓄力触发瞬间出现闪光提示")
+    _check(camera != null and camera.is_shaking() and hud_canvas.is_ui_shaking(), "逆面蓄力闪光带动镜头与 HUD 震动")
+    _check(hud_canvas.charge_meter_visible(), "逆面蓄力时 HUD 蓄力条亮起")
+    Input.action_press("move_right")
+    await _wait_physics(6)
+    var defiant_charge_speed := absf(player.velocity.x)
+    var defiant_trail_count: int = player._trail_points.size()
+    Input.action_release("move_right")
+    _check(defiant_charge_speed > defiant_normal_speed and is_equal_approx(defiant_charge_speed, defiant_normal_speed * Player.DEFIANT_CHARGE_MOVE_MULT), "逆面蓄力奔跑增速到 114%")
+    _check(defiant_trail_count >= 3 and player._trail_ages.size() == player._trail_points.size(), "逆面蓄力奔跑留下连续拖尾点")
+    _check(is_equal_approx(Player.TRAIL_COLOR.a, 1.0) and Player.TRAIL_COLOR.r > 0.8 and Player.TRAIL_COLOR.g < 0.4, "逆面拖尾只使用一种不透明朱红纯色")
+    _check(player._jitter != Vector2.ZERO, "逆面蓄力时人物同样抖动")
+    await _wait_physics(1)
+    Juice.reset()
+    var defiant_start_x := player.position.x
+    Input.action_release("attack")
+    await _wait_physics(2)
+    _check(not player.is_charging() and player._attack_kind == "dual_heavy", "逆面松开蓄力释放向前突刺")
+    _check(player.empowered_light_ready() and not player.is_empowered_attack(), "突刺期间已标记下一次强化普攻待发")
+    for i in 30:
+        await _wait_physics(1)
+        if player._lunge_left <= 0.0:
+            break
+    var defiant_lunge_distance := player.position.x - defiant_start_x
+    _check(defiant_lunge_distance > 76.0 and defiant_lunge_distance < 98.0, "逆面蓄力释放向前突刺固定距离（约 87px）")
+    for i in 40:
+        await _wait_physics(1)
+        if player.state == Player.State.NORMAL:
+            break
+    _check(player.state == Player.State.NORMAL and player.empowered_light_ready(), "突刺结束后强化普攻待发不会丢失")
+    _stage_dummy(enemy, player.position + Vector2(40.0, 0.0), 60)
+    player.obsession_stacks = 0
+    player._obsession_timer = 0.0
+    Juice.reset()
+    await _wait_physics(1)
+    Input.action_press("attack")
+    await _wait_physics(2)
+    _check(player.state == Player.State.ATTACK and player._attack_kind == "blade" and player.is_empowered_attack() and not player.empowered_light_ready(), "下一次普攻兑现为强化普攻且只消耗一次")
+    var empowered_shake_seen := false
+    for i in 4:
+        if camera != null and camera.is_shaking() and hud_canvas.is_ui_shaking():
+            empowered_shake_seen = true
+            break
+        await _wait_physics(1)
+    _check(empowered_shake_seen, "强化普攻触发屏幕震动与 HUD 抖动")
+    var empowered_hit_seen := enemy.hp < 60
+    for i in 8:
+        if empowered_hit_seen:
+            break
+        await _wait_physics(1)
+        if enemy.hp < 60:
+            empowered_hit_seen = true
+    _check(empowered_hit_seen and enemy.hp == 46, "强化普攻伤害更高（60 - 14 = 46，普通双刀仅 7）")
+    Juice.reset()
+    Input.action_release("attack")
+    await _wait_physics(2)
+    for i in 24:
+        await _wait_physics(1)
+        if player.state == Player.State.NORMAL and player._attack_cd <= 0.0:
+            break
+    _check(player.state == Player.State.NORMAL and not player.empowered_light_ready(), "强化普攻结束后回到普通战斗状态")
+    _stage_dummy(enemy, player.position + Vector2(28.0, 0.0), 60)
+    player.obsession_stacks = 0
+    player._obsession_timer = 0.0
+    await _wait_physics(1)
+    Input.action_press("attack")
+    await _wait_physics(2)
+    _check(player._attack_kind == "blade" and not player.is_empowered_attack(), "强化只作用于下一次普攻，之后恢复普通双刀")
+    var normal_blade_hit_seen := enemy.hp < 60
+    for i in 8:
+        if normal_blade_hit_seen:
+            break
+        await _wait_physics(1)
+        if enemy.hp < 60:
+            normal_blade_hit_seen = true
+    _check(normal_blade_hit_seen and enemy.hp == 53, "强化后的下一次普攻回到 7 点伤害（60 - 7 = 53）")
+    Juice.reset()
+    Input.action_release("attack")
+    await _wait_physics(2)
+    for i in enemies.size():
+        if is_instance_valid(enemies[i]):
+            _stage_dummy(enemies[i], Vector2(410.0 + i * 12.0, 210.0), 30)
+    _reset_combat_test_state(player)
+    player.facing = 1
+    await _wait_physics(1)
+    player._switch_cd = 0.0
+    player._switch_face()
+    _check(player.face == Player.Face.DEVOUT, "蓄力测试收尾：换回顺面")
+    Juice.reset()
+    await _wait_physics(2)
 
     # ---------- 顺面格挡（按住） ----------
     Juice.reset()
@@ -450,10 +739,22 @@ func _run() -> void:
     player._heavy_cd = 0.0
     player._skill_cd = 0.0
     player.velocity = Vector2.ZERO
+    player.facing = 1
+    var beam_start_x := player.position.x
     offering_before = GameState.offering_total
+    Juice.reset()
     player._start_skill()
     _check(player._attack_kind == "beam" and player._skill_cd > 3.9, "顺面 E 技能：杖芒贯穿并进入 4 秒冷却")
-    await _wait_physics(30)
+    var beam_recoil_seen := false
+    for i in 10:
+        await _wait_physics(1)
+        if player._recoil_t > 0.0:
+            beam_recoil_seen = true
+            break
+    _check(beam_recoil_seen and player.velocity.x < -20.0, "杖芒出手产生向后的后坐力")
+    _check(camera != null and camera.is_shaking() and hud_canvas.is_ui_shaking(), "杖芒出手触发屏幕与 HUD 抖动")
+    await _wait_physics(25)
+    _check(beam_start_x - player.position.x > 8.0, "杖芒后坐力让主角实际后退一段距离")
     _check(enemy.hp == 12, "杖芒贯穿命中第一个假人（30 - 18 = 12）")
     _check(guard_target.hp == 12, "杖芒贯穿穿透命中第二个假人（30 - 18 = 12）")
     _check(enemy._stagger_t > 0.1 and guard_target._stagger_t > 0.1, "杖芒贯穿硬直敌人")
@@ -495,12 +796,17 @@ func _run() -> void:
     player._heavy_cd = 0.0
     player._skill_cd = 0.0
     player.velocity = Vector2.ZERO
+    var spin_start_x := player.position.x
     offering_before = GameState.offering_total
+    Juice.reset()
     player._start_skill()
     _check(player._attack_kind == "spin" and player._invuln >= 0.19, "逆面 E 技能：旋刃（带短暂无敌）")
     await _wait_physics(3)
     _check(enemy.hp == 15 and guard_target.hp == 15, "旋刃命中前后两个假人（30 - 15 = 15）")
     _check(GameState.offering_total == offering_before + 2, "旋刃命中两个目标 +2 祭品")
+    _check(player._recoil_t > 0.0 and player.velocity.x < -10.0, "旋刃出手产生向后后坐力")
+    _check(camera != null and camera.is_shaking() and hud_canvas.is_ui_shaking(), "旋刃出手触发屏幕与 HUD 抖动")
+    _check(player.position.x < spin_start_x - 0.5, "旋刃后坐力把主角向后推开")
 
     # ---------- 拼刀 ----------
     Juice.reset()
@@ -592,6 +898,76 @@ func _run() -> void:
     # 命中停顿自动结束，恢复正常速度（等到献祭音效播完再退出，避免退出时音频泄漏）
     await get_tree().create_timer(1.2, true, false, true).timeout
     _check(is_equal_approx(Engine.time_scale, 1.0), "停顿结束后 time_scale 恢复 1.0")
+
+    # ---------- HUD：弹簧惯性回弹、受击延迟残血、跳跃 / 落地弹动 ----------
+    Juice.reset()
+    player._invuln = 3.0
+    player.state = Player.State.NORMAL
+    player._attack_kind = ""
+    player._charging = false
+    player._jitter = Vector2.ZERO
+    player.velocity = Vector2.ZERO
+    player.position = Vector2(160.0, 210.0)
+    player.hp = player.max_hp
+    await _wait_physics(3)
+    await get_tree().create_timer(0.95, true, false, true).timeout
+    _check(not hud_canvas.is_ui_shaking(), "HUD 在上一轮冲击后已自动归位")
+
+    Juice.ui_shake(4.0, 0.2)
+    _advance_hud(hud_canvas, 2)
+    var hud_offsets_now: Dictionary = hud_canvas.ui_offsets()
+    _check(hud_canvas.is_ui_shaking(), "HUD 收到冲击后进入整体惯性回弹")
+    _check(hud_offsets_now["vitals"].y > 0.0 and hud_offsets_now["charge"].y > 0.0 and hud_offsets_now["offering"].y < 0.0 and hud_offsets_now["skill"].y < 0.0, "冲击时上方血条 / 蓄力条向下沉，底部祭品 / 技能向上托")
+    _check(hud_offsets_now["vitals"] != hud_offsets_now["offering"] and hud_offsets_now["skill"] != hud_offsets_now["charge"], "HUD 各模块因惯性不同产生不同位移")
+    await get_tree().create_timer(1.25, true, false, true).timeout
+    var hud_offsets_settled: Dictionary = hud_canvas.ui_offsets()
+    _check(not hud_canvas.is_ui_shaking() and hud_offsets_settled["vitals"] == Vector2.ZERO and hud_offsets_settled["skill"] == Vector2.ZERO and hud_offsets_settled["offering"] == Vector2.ZERO and hud_offsets_settled["charge"] == Vector2.ZERO, "弹簧阻尼让 HUD 回落、过冲后自动归位")
+
+    # 真实按下跳跃：HUD 捕捉离地，血条先向上弹；落地再向下压。
+    var jump_before := int(hud_canvas.jump_bounce_count())
+    var land_before := int(hud_canvas.land_bounce_count())
+    Input.action_release("jump")
+    await _wait_physics(1)
+    Input.action_press("jump")
+    var airborne_seen := false
+    for i in 10:
+        await _wait_physics(1)
+        if int(hud_canvas.jump_bounce_count()) > jump_before:
+            airborne_seen = true
+            break
+    Input.action_release("jump")
+    _check(airborne_seen and not player.is_on_floor(), "真实跳跃离地被 HUD 捕捉")
+    _advance_hud(hud_canvas, 3)
+    _check(hud_canvas.ui_offsets()["vitals"].y < 0 and hud_canvas.vitals_bounce_velocity().y < 0.0, "起跳时血条向上弹起（负 Y，带向上速度）")
+    var landed_seen := false
+    for i in 90:
+        await _wait_physics(1)
+        if int(hud_canvas.land_bounce_count()) > land_before:
+            landed_seen = true
+            break
+    _check(landed_seen and player.is_on_floor(), "跳跃落地被 HUD 捕捉")
+    _advance_hud(hud_canvas, 3)
+    _check(hud_canvas.ui_offsets()["vitals"].y > 0 and hud_canvas.vitals_bounce_velocity().y > 0.0, "落地时血条向下轻压（正 Y）再回弹")
+
+    # 受击：血条本体下沉，同时留一段暖橙残血等待排空；受击的小弹起不算主动跳跃。
+    await get_tree().create_timer(0.95, true, false, true).timeout
+    player._invuln = 0.0
+    player.obsession_stacks = 0
+    player._obsession_timer = 0.0
+    player.state = Player.State.NORMAL
+    player.velocity = Vector2.ZERO
+    var jumps_before_hurt := int(hud_canvas.jump_bounce_count())
+    player.take_damage(24, player.position + Vector2(40.0, 0.0))
+    _advance_hud(hud_canvas, 1)
+    var damage_ratio := float(player.hp) / float(player.max_hp)
+    _check(player.hp == player.max_hp - 24 and player.state == Player.State.HURT, "受击测试造成 24 点伤害并进入硬直")
+    _check(hud_canvas.hp_lag_ratio() > damage_ratio + 0.1, "掉血后先留下暖色延迟残血")
+    _check(hud_canvas.ui_offsets()["vitals"].y > 0 and hud_canvas.vitals_bounce_velocity().y > 0.0, "受击时血条先向下沉并回弹")
+    _check(int(hud_canvas.jump_bounce_count()) == jumps_before_hurt, "受击小弹起不会误判为主动跳跃")
+    await get_tree().create_timer(0.12, true, false, true).timeout
+    _check(hud_canvas.hp_lag_ratio() > damage_ratio + 0.1, "延迟残血会短暂停留再排空")
+    await get_tree().create_timer(1.05, true, false, true).timeout
+    _check(absf(hud_canvas.hp_lag_ratio() - damage_ratio) < 0.01, "延迟残血最终排空到当前血量")
 
     # ---------- 主页 ----------
     _check(str(ProjectSettings.get_setting("application/run/main_scene")) == "res://scenes/home.tscn", "主场景是主页")

@@ -1,8 +1,8 @@
 extends CharacterBody2D
 class_name Player
 ## v0.2 主角：一具身体，两个面，一把力法杖（形如长柄斧）。
-## 顺面：左键挥斧普攻；长按左键接挥斧重击；右键/K 按住格挡；E 杖芒贯穿。
-## 逆面：拆下两片刀刃成双刀；左键双刀普攻；长按左键双刃重斩；右键/K 按下瞬间弹刀（可弹近战与飞行物）；E 旋刃。
+## 顺面：左键挥斧普攻；长按进入减速蓄力（一段、二段闪焰），松开按段数挥斧重击；右键/K 按住格挡；E 杖芒贯穿。
+## 逆面：拆下两片刀刃成双刀；左键双刀普攻；长按瞬发闪焰并加速奔跑（拖尾），松开突刺并让下一次普攻强化；右键/K 瞬间弹刀；E 旋刃。
 ## 保留：偏执（每 2.5 秒 +1 层，上限 5，换面清空并内爆）、跳跃、冲刺。
 ## 拼刀：逆面重刀普攻的判定窗口与敌人普攻判定窗口重叠且彼此在武器范围内时触发。
 
@@ -24,6 +24,8 @@ const SWITCH_COOLDOWN := 0.8
 const OBSESSION_TICK := 2.5
 const OBSESSION_MAX := 5
 const HEAVY_HOLD_TIME := 0.30
+const DEVOUT_CHARGE_MOVE_MULT := 0.72
+const DEFIANT_CHARGE_MOVE_MULT := 1.14
 const SKILL_COOLDOWN := 4.0
 const OFFERING_PARRY := 4
 const CLASH_SELF_DAMAGE := 4
@@ -43,10 +45,21 @@ const AXE_DAMAGE := 20.0
 const AXE_WINDUP := 0.10
 const AXE_KNOCKBACK := 170.0
 const AXE_CD := 0.70
+const AXE_CHARGE_STAGE_1 := 0.26
+const AXE_CHARGE_STAGE_2 := 0.68
+const AXE_CHARGE_DAMAGE_MULT: Array[float] = [1.0, 1.3, 1.75]
+const AXE_CHARGE_KNOCKBACK: Array[float] = [170.0, 205.0, 240.0]
+const AXE_CHARGE_REACH_BONUS: Array[float] = [0.0, 3.0, 6.0]
+const AXE_CHARGE_FLASH_TIME := 0.26
+const AXE_CHARGE_MAX_FLASH_TIME := 0.36
 const BEAM_SPEED := 480.0
 const BEAM_RANGE := 176.0
 const BEAM_DAMAGE := 18.0
 const BEAM_STAGGER := 0.55
+const BEAM_RECOIL_SPEED := 190.0
+const BEAM_RECOIL_DECEL := 800.0
+const BEAM_RECOIL_TIME := 0.20
+const MUZZLE_FLASH_TIME := 0.12
 
 # —— 逆面 ——
 const BLADE_REACH := 36.0
@@ -57,11 +70,35 @@ const BLADE_CD := 0.20
 const DUAL_HEAVY_REACH := 48.0
 const DUAL_HEAVY_DAMAGE := 16.0
 const DUAL_HEAVY_CD := 0.55
+const DEFIANT_CHARGE_READY_TIME := 0.16
+const DEFIANT_CHARGE_FLASH_TIME := 0.28
+const DUAL_LUNGE_SPEED := 620.0
+const DUAL_LUNGE_DISTANCE := 86.8
+const DUAL_LUNGE_TIME := DUAL_LUNGE_DISTANCE / DUAL_LUNGE_SPEED
+const EMPOWERED_BLADE_DAMAGE := 14.0
+const EMPOWERED_BLADE_REACH := 52.0
+const EMPOWERED_BLADE_DURATION := 0.22
+const EMPOWERED_BLADE_ACTIVE := 0.14
+const EMPOWERED_BLADE_CD := 0.30
+const EMPOWERED_BLADE_KNOCKBACK := 165.0
+const TRAIL_LIFE := 0.24
+const TRAIL_MAX_POINTS := 16
+## 逆面蓄力残影只用这一种不透明朱红，不做逐点渐隐或多色层叠。
+const TRAIL_COLOR := Color(0.86, 0.32, 0.18, 1.0)
+const TRAIL_TIP_HALF := 1.2
+const TRAIL_BODY_HALF := 15.0
+## 蓄力抖动按整拍取一组预设的整像素偏移：每拍必变、相邻拍不重复，但不会每帧重新掷数。
+const CHARGE_SHAKE_Y_LIGHT := [-1, 1, 0, 1]
+const CHARGE_SHAKE_Y_HEAVY := [1, -1, 1, 0, -1, 1, -1, 1]
+const CHARGE_SHAKE_Y_FULL := [2, -1, 1, -2, 1, -1]
 const PARRY_WINDOW := 0.18
 const PARRY_RECOVERY := 0.34
 const SPIN_RADIUS := 54.0
 const SPIN_DAMAGE := 15.0
 const SPIN_KNOCKBACK := 170.0
+const SPIN_RECOIL_SPEED := 85.0
+const SPIN_RECOIL_DECEL := 520.0
+const SPIN_RECOIL_TIME := 0.12
 
 var face: int = Face.DEVOUT
 var state: int = State.NORMAL
@@ -101,6 +138,25 @@ var _spin_t := 0.0
 var _clash_lock := 0.0
 var _parry_flash_t := 0.0
 var _anim_t := 0.0
+var _charging := false
+var _charge_time := 0.0
+var _charge_stage := 0
+var _charge_flash_t := 0.0
+var _charge_flash_max := AXE_CHARGE_FLASH_TIME
+var _charge_flash_stage := 0
+var _charge_flash_color := Color(1.0, 0.86, 0.46)
+var _heavy_stage := 0
+var _attack_empowered := false
+var _empowered_light := false
+var _empowered_shake_done := false
+var _lunge_left := 0.0
+var _recoil_t := 0.0
+var _recoil_max := 0.16
+var _spin_shock_t := 0.0
+var _muzzle_t := 0.0
+var _jitter := Vector2.ZERO
+var _trail_points: Array[Vector2] = []
+var _trail_ages: Array[float] = []
 
 
 func _ready() -> void:
@@ -146,6 +202,51 @@ func skill_cooldown_left() -> float:
     return _skill_cd
 
 
+func is_charging() -> bool:
+    return _charging
+
+
+func charge_stage() -> int:
+    return _charge_stage if _charging else 0
+
+
+func charge_progress() -> float:
+    ## HUD 蓄力条进度：顺面从 0 蓄到二段；逆面瞬间完成，只做一次跃满。
+    if not _charging:
+        return 0.0
+    if face == Face.DEVOUT:
+        return clampf(_charge_time / AXE_CHARGE_STAGE_2, 0.0, 1.0)
+    return clampf(_charge_time / DEFIANT_CHARGE_READY_TIME, 0.0, 1.0)
+
+
+func charge_flash_strength() -> float:
+    return clampf(_charge_flash_t / maxf(_charge_flash_max, 0.001), 0.0, 1.0)
+
+
+func charge_jitter() -> Vector2:
+    ## 蓄力时整副身体与武器的受迫抖动：每拍保持同一整像素偏移，约 8/9/10 Hz。
+    ## 初段 1px 小幅瑟缩，一段偶尔 2px 并加入纵向顿挫，二段稳定在 2px 的最大幅度。
+    if not _charging:
+        return Vector2.ZERO
+    var stage := clampi(_charge_stage, 0, 2)
+    var beat := int(floorf(_anim_t * (8.0 + float(stage))))
+    var side := 1.0 if beat % 2 == 0 else -1.0
+    if stage <= 0:
+        return Vector2(side, float(CHARGE_SHAKE_Y_LIGHT[beat % CHARGE_SHAKE_Y_LIGHT.size()]))
+    if stage == 1:
+        var x_heavy := 1.0 if beat % 3 == 0 else 0.0
+        return Vector2(side * (1.0 + x_heavy), float(CHARGE_SHAKE_Y_HEAVY[beat % CHARGE_SHAKE_Y_HEAVY.size()]))
+    return Vector2(side * 2.0, float(CHARGE_SHAKE_Y_FULL[beat % CHARGE_SHAKE_Y_FULL.size()]))
+
+
+func empowered_light_ready() -> bool:
+    return _empowered_light
+
+
+func is_empowered_attack() -> bool:
+    return _attack_empowered
+
+
 func _physics_process(delta: float) -> void:
     _anim_t += delta
     _attack_cd = maxf(_attack_cd - delta, 0.0)
@@ -168,11 +269,17 @@ func _physics_process(delta: float) -> void:
     _spin_t = maxf(_spin_t - delta, 0.0)
     _clash_lock = maxf(_clash_lock - delta, 0.0)
     _parry_flash_t = maxf(_parry_flash_t - delta, 0.0)
+    _charge_flash_t = maxf(_charge_flash_t - delta, 0.0)
+    _recoil_t = maxf(_recoil_t - delta, 0.0)
+    _muzzle_t = maxf(_muzzle_t - delta, 0.0)
+    _spin_shock_t = maxf(_spin_shock_t - delta, 0.0)
 
     if state == State.DEAD:
         velocity.x = move_toward(velocity.x, 0.0, 800.0 * delta)
         if not is_on_floor():
             velocity.y += GRAVITY * delta
+        _trail_points.clear()
+        _trail_ages.clear()
         move_and_slide()
         queue_redraw()
         return
@@ -186,6 +293,7 @@ func _physics_process(delta: float) -> void:
         if _state_timer <= 0.0:
             state = State.NORMAL
         move_and_slide()
+        _age_trail(delta)
         queue_redraw()
         return
 
@@ -216,6 +324,8 @@ func _physics_process(delta: float) -> void:
             if dir != 0.0:
                 facing = int(signf(dir))
                 var speed := (DEVOUT_SPEED if face == Face.DEVOUT else DEFIANT_SPEED) * GameState.move_speed_mult()
+                if _charging:
+                    speed *= DEVOUT_CHARGE_MOVE_MULT if face == Face.DEVOUT else DEFIANT_CHARGE_MOVE_MULT
                 velocity.x = dir * speed
             else:
                 velocity.x = move_toward(velocity.x, 0.0, 1600.0 * delta)
@@ -227,10 +337,16 @@ func _physics_process(delta: float) -> void:
 
     if state == State.NORMAL:
         _handle_actions()
-        if state == State.NORMAL and _hold_armed and not _hold_consumed and _hold_time >= HEAVY_HOLD_TIME and _heavy_cd <= 0.0:
-            _start_heavy()
+        if state == State.NORMAL and _charging:
+            _tick_charge(delta)
+            if not Input.is_action_pressed("attack"):
+                _release_charge()
+        elif state == State.NORMAL and _hold_armed and not _hold_consumed and _hold_time >= HEAVY_HOLD_TIME and _heavy_cd <= 0.0:
+            _begin_charge()
 
     move_and_slide()
+    _update_trail(delta)
+    _jitter = charge_jitter()
     queue_redraw()
 
 
@@ -269,7 +385,80 @@ func _update_hold(delta: float) -> void:
         _hold_time += delta
 
 
+func _begin_charge() -> void:
+    if _charging or _heavy_cd > 0.0 or state != State.NORMAL or not Input.is_action_pressed("attack"):
+        return
+    _charging = true
+    _charge_time = 0.0
+    _charge_stage = 0
+    _hold_consumed = true
+    _trail_points.clear()
+    _trail_ages.clear()
+    if face == Face.DEVOUT:
+        Sfx.play("warn", -20.0, 0.72)
+    else:
+        _charge_stage = 1
+        _trigger_charge_flash(1)
+
+
+func _tick_charge(delta: float) -> void:
+    _charge_time += delta
+    if face == Face.DEFIANT:
+        _charge_stage = 1
+        return
+    var reached := 0
+    if _charge_time >= AXE_CHARGE_STAGE_2:
+        reached = 2
+    elif _charge_time >= AXE_CHARGE_STAGE_1:
+        reached = 1
+    if reached > _charge_stage:
+        _charge_stage = reached
+        _trigger_charge_flash(reached)
+
+
+func _trigger_charge_flash(stage: int) -> void:
+    _charge_flash_stage = stage
+    if face == Face.DEVOUT and stage >= 2:
+        _charge_flash_max = AXE_CHARGE_MAX_FLASH_TIME
+        _charge_flash_color = Color(1.0, 0.97, 0.78)
+        Sfx.play("charge_max", -4.0, 1.0)
+        Juice.shake(1.2, 0.10)
+        Juice.ui_shake(2.4, 0.22)
+    elif face == Face.DEVOUT:
+        _charge_flash_max = AXE_CHARGE_FLASH_TIME
+        _charge_flash_color = Color(1.0, 0.86, 0.46)
+        Sfx.play("charge_ready", -6.0, 1.0)
+        Juice.ui_shake(1.4, 0.16)
+    else:
+        _charge_flash_max = DEFIANT_CHARGE_FLASH_TIME
+        _charge_flash_color = Color(1.0, 0.62, 0.32)
+        Sfx.play("charge_ready", -5.0, 1.22)
+        Juice.shake(1.4, 0.10)
+        Juice.ui_shake(2.4, 0.22)
+    _charge_flash_t = _charge_flash_max
+
+
+func _cancel_charge(clear_flash: bool = true) -> void:
+    _charging = false
+    _charge_time = 0.0
+    _charge_stage = 0
+    if clear_flash:
+        _charge_flash_t = 0.0
+        _charge_flash_stage = 0
+    _jitter = Vector2.ZERO
+
+
+func _release_charge() -> void:
+    if not _charging:
+        return
+    var stage := _charge_stage
+    _cancel_charge()
+    _hold_consumed = true
+    _start_heavy(stage)
+
+
 func _start_dash() -> void:
+    _cancel_charge()
     _hold_armed = false
     state = State.DASH
     _state_timer = DASH_TIME
@@ -296,6 +485,15 @@ func _scaled_damage(base: float) -> int:
 
 func _switch_face() -> void:
     var stacks := obsession_stacks
+    _cancel_charge()
+    _empowered_light = false
+    _attack_empowered = false
+    _lunge_left = 0.0
+    _recoil_t = 0.0
+    _muzzle_t = 0.0
+    _spin_shock_t = 0.0
+    _trail_points.clear()
+    _trail_ages.clear()
     face = Face.DEFIANT if face == Face.DEVOUT else Face.DEVOUT
     _switch_cd = SWITCH_COOLDOWN
     _invuln = maxf(_invuln, 0.14)
@@ -311,6 +509,7 @@ func _switch_face() -> void:
     _burst_t = 0.22
     Sfx.play("burst", -5.0, randf_range(0.96, 1.04))
     Juice.shake(2.5, 0.14)
+    Juice.ui_shake(1.8, 0.12)
     GameState.add_offering(face, 2 + stacks)
     var hits := _hit_enemies_radius(_burst_radius, 6.0 + 6.0 * stacks, 150.0)
     if hits > 0:
@@ -318,6 +517,14 @@ func _switch_face() -> void:
 
 
 func _start_light() -> void:
+    _cancel_charge()
+    _attack_empowered = false
+    _empowered_shake_done = false
+    _heavy_stage = 0
+    _lunge_left = 0.0
+    _recoil_t = 0.0
+    _muzzle_t = 0.0
+    _spin_shock_t = 0.0
     _attack_kind = ""
     _hit_ids.clear()
     _axe_pending = -1.0
@@ -340,19 +547,41 @@ func _start_light() -> void:
         _attack_kind = "blade"
         # 赎罪券「快半拍的双刃」：冷却、动作与判定窗口一起加快。
         var blade_hurry := GameState.blade_speed_mult()
-        _attack_cd = BLADE_CD / blade_hurry
-        _state_timer = BLADE_DURATION / blade_hurry
-        _active_t = BLADE_ACTIVE / blade_hurry
-        _swing_t = 0.10
-        _swing_radius = BLADE_REACH
-        _swing_color = Color(0.92, 0.34, 0.24)
-        Sfx.play("swing_defiant", -11.0, randf_range(0.95, 1.08))
+        # 逆面蓄力后的「下一次普攻」在这里兑现：只吃一次，换面或死亡会清掉。
+        var empowered := _empowered_light
+        _empowered_light = false
+        _attack_empowered = empowered
+        if empowered:
+            _attack_cd = EMPOWERED_BLADE_CD / blade_hurry
+            _state_timer = EMPOWERED_BLADE_DURATION / blade_hurry
+            _active_t = EMPOWERED_BLADE_ACTIVE / blade_hurry
+            _swing_t = 0.16
+            _swing_radius = EMPOWERED_BLADE_REACH
+            _swing_color = Color(1.0, 0.78, 0.38)
+            velocity.x = facing * 105.0
+            Sfx.play("swing_defiant", -8.0, 0.72)
+        else:
+            _attack_cd = BLADE_CD / blade_hurry
+            _state_timer = BLADE_DURATION / blade_hurry
+            _active_t = BLADE_ACTIVE / blade_hurry
+            _swing_t = 0.10
+            _swing_radius = BLADE_REACH
+            _swing_color = Color(0.92, 0.34, 0.24)
+            Sfx.play("swing_defiant", -11.0, randf_range(0.95, 1.08))
 
 
-func _start_heavy() -> void:
+func _start_heavy(stage: int = 0) -> void:
     if _heavy_cd > 0.0:
         return
+    _cancel_charge()
     _hold_consumed = true
+    _attack_empowered = false
+    _empowered_shake_done = false
+    _lunge_left = 0.0
+    _recoil_t = 0.0
+    _muzzle_t = 0.0
+    _spin_shock_t = 0.0
+    _heavy_stage = clampi(stage, 0, 2)
     _attack_kind = ""
     _hit_ids.clear()
     _axe_pending = -1.0
@@ -362,28 +591,40 @@ func _start_heavy() -> void:
     if face == Face.DEVOUT:
         _attack_kind = "axe"
         _heavy_cd = AXE_CD
-        _state_timer = 0.40
+        _state_timer = 0.40 + 0.03 * _heavy_stage
         _axe_pending = AXE_WINDUP
-        _swing_t = 0.26
-        _swing_radius = AXE_REACH
-        _swing_color = Color(1.0, 0.80, 0.34)
-        velocity.x = facing * 70.0
-        Sfx.play("swing_devout", -9.0, 0.75)
+        _swing_t = 0.26 + 0.02 * _heavy_stage
+        _swing_radius = AXE_REACH + AXE_CHARGE_REACH_BONUS[_heavy_stage]
+        _swing_color = Color(1.0, 0.80 + 0.03 * _heavy_stage, 0.34 + 0.08 * _heavy_stage)
+        velocity.x = facing * (70.0 + 15.0 * _heavy_stage)
+        Sfx.play("swing_devout", -9.0 + float(_heavy_stage), 0.75 - 0.06 * _heavy_stage)
     else:
         _attack_kind = "dual_heavy"
+        _heavy_stage = 1
         _heavy_cd = DUAL_HEAVY_CD / GameState.blade_speed_mult()
-        _state_timer = 0.30
-        _active_t = 0.10
-        _swing_t = 0.24
-        _swing_radius = DUAL_HEAVY_REACH
-        _swing_color = Color(1.0, 0.42, 0.26)
-        velocity.x = facing * 130.0
-        Sfx.play("swing_defiant", -9.0, 0.80)
+        _state_timer = 0.36
+        _active_t = DUAL_LUNGE_TIME + 0.03
+        _lunge_left = DUAL_LUNGE_DISTANCE
+        _swing_t = 0.26
+        _swing_radius = DUAL_HEAVY_REACH + 6.0
+        _swing_color = Color(1.0, 0.48, 0.28)
+        _empowered_light = true
+        velocity.x = 0.0
+        Sfx.play("swing_defiant", -8.0, 0.72)
+        Juice.shake(2.8, 0.16)
+        Juice.ui_shake(2.8, 0.18)
 
 
 func _start_skill() -> void:
     if _skill_cd > 0.0:
         return
+    _cancel_charge()
+    _attack_empowered = false
+    _empowered_shake_done = false
+    _lunge_left = 0.0
+    _recoil_t = 0.0
+    _muzzle_t = 0.0
+    _spin_shock_t = 0.0
     _skill_cd = SKILL_COOLDOWN
     _hold_armed = false
     _attack_kind = ""
@@ -400,7 +641,7 @@ func _start_skill() -> void:
         _swing_t = 0.18
         _swing_radius = 24.0
         _swing_color = Color(1.0, 0.90, 0.55)
-        velocity.x = facing * 40.0
+        velocity.x = 0.0
         Sfx.play("burst", -10.0, 1.25)
     else:
         _attack_kind = "spin"
@@ -408,7 +649,7 @@ func _start_skill() -> void:
         _active_t = 0.10
         _spin_t = 0.34
         _invuln = maxf(_invuln, 0.20)
-        velocity.x = facing * 120.0
+        velocity.x = 0.0
         Sfx.play("burst", -8.0, 0.85)
         Sfx.play("swing_defiant", -6.0, 0.75)
 
@@ -416,6 +657,7 @@ func _start_skill() -> void:
 func _start_block() -> void:
     if face != Face.DEVOUT:
         return
+    _cancel_charge()
     state = State.BLOCK
     _block_parry_timer = BLOCK_PARRY_WINDOW
     _hold_armed = false
@@ -424,6 +666,7 @@ func _start_block() -> void:
 func _start_parry() -> void:
     if face != Face.DEFIANT:
         return
+    _cancel_charge()
     state = State.PARRY
     _parry_timer = PARRY_WINDOW
     _swing_t = 0.0
@@ -443,6 +686,10 @@ func _process_attack(delta: float) -> void:
     match _attack_kind:
         "blade":
             if _active_t > 0.0:
+                if _attack_empowered and not _empowered_shake_done:
+                    _empowered_shake_done = true
+                    Juice.shake(4.2, 0.22)
+                    Juice.ui_shake(3.8, 0.22)
                 _scan_blade_light()
                 if state != State.ATTACK:
                     return
@@ -473,14 +720,25 @@ func _process_attack(delta: float) -> void:
             if _active_t > 0.0:
                 _active_t = 0.0
                 _do_spin_hit()
-    if is_on_floor():
-        if _attack_kind == "dual_heavy":
-            velocity.x = move_toward(velocity.x, 0.0, 700.0 * delta)
-        else:
-            velocity.x = move_toward(velocity.x, 0.0, 1100.0 * delta)
+    if _attack_kind == "dual_heavy":
+        # 突刺：按固定距离推进，结束时瞬间收脚，不靠地面摩擦滑行。
+        if _lunge_left > 0.0:
+            var step := minf(DUAL_LUNGE_SPEED * delta, _lunge_left)
+            velocity.x = facing * (step / maxf(delta, 0.0001))
+            _lunge_left = maxf(_lunge_left - step, 0.0)
+        elif velocity.x * facing > 0.0:
+            velocity.x = 0.0
+    elif _attack_kind == "beam" and _recoil_t > 0.0:
+        velocity.x = move_toward(velocity.x, 0.0, BEAM_RECOIL_DECEL * delta)
+    elif _attack_kind == "spin" and _recoil_t > 0.0:
+        velocity.x = move_toward(velocity.x, 0.0, SPIN_RECOIL_DECEL * delta)
+    elif is_on_floor():
+        velocity.x = move_toward(velocity.x, 0.0, 1100.0 * delta)
     if _state_timer <= 0.0 and state == State.ATTACK:
         state = State.NORMAL
         _attack_kind = ""
+        _attack_empowered = false
+        _empowered_shake_done = false
 
 
 func _fire_beam() -> void:
@@ -497,12 +755,20 @@ func _fire_beam() -> void:
     p.stagger = BEAM_STAGGER
     get_parent().add_child(p)
     p.global_position = global_position + Vector2(facing * 20.0, -10.0)
+    # 杖芒出手：施法者被向后推一小段，屏幕与 HUD 同时吃到后坐力。
+    _recoil_t = BEAM_RECOIL_TIME
+    _recoil_max = BEAM_RECOIL_TIME
+    _muzzle_t = MUZZLE_FLASH_TIME
+    velocity.x = -facing * BEAM_RECOIL_SPEED
     Sfx.play("swing_devout", -6.0, 1.25)
-    Juice.shake(2.5, 0.14)
+    Juice.shake(4.8, 0.22)
+    Juice.ui_shake(4.2, 0.24)
 
 
 func _scan_blade_light() -> void:
-    var dmg := _scaled_damage(BLADE_DAMAGE)
+    var dmg := _scaled_damage(EMPOWERED_BLADE_DAMAGE if _attack_empowered else BLADE_DAMAGE)
+    var reach := EMPOWERED_BLADE_REACH if _attack_empowered else BLADE_REACH
+    var half_height := 30.0 if _attack_empowered else 28.0
     var hits := 0
     for node in get_tree().get_nodes_in_group("enemies"):
         if not is_instance_valid(node):
@@ -516,21 +782,27 @@ func _scan_blade_light() -> void:
         if node.has_method("is_dead") and node.is_dead():
             continue
         var diff := enemy.global_position - global_position
-        if absf(diff.y) > 28.0:
+        if absf(diff.y) > half_height:
             continue
         var forward := diff.x * facing
-        if forward < -4.0 or forward > BLADE_REACH + 10.0:
+        if forward < -4.0 or forward > reach + 10.0:
             continue
         if can_clash_with(node):
             resolve_clash(node)
             return
         _hit_ids[id] = true
         if node.has_method("take_damage"):
-            node.take_damage(dmg, facing, 70.0, face)
+            node.take_damage(dmg, facing, EMPOWERED_BLADE_KNOCKBACK if _attack_empowered else 70.0, face)
             hits += 1
     if hits > 0:
-        _hit_feedback(0.035, 1.5)
-        Sfx.play("hit", -5.0, randf_range(0.94, 1.06))
+        if _attack_empowered:
+            _hit_feedback(0.09, 5.2)
+            Juice.ui_shake(4.8, 0.24)
+            Sfx.play("hit", -2.0, 0.82)
+            _spawn_text("强化斩!", global_position + Vector2(0.0, -40.0), Color(1.0, 0.82, 0.45))
+        else:
+            _hit_feedback(0.035, 1.5)
+            Sfx.play("hit", -5.0, randf_range(0.94, 1.06))
 
 
 func _scan_dual_heavy() -> void:
@@ -558,7 +830,8 @@ func _scan_dual_heavy() -> void:
             node.take_damage(dmg, facing, 150.0, face)
             hits += 1
     if hits > 0:
-        _hit_feedback(0.06, 3.5)
+        _hit_feedback(0.065, 4.2)
+        Juice.ui_shake(3.4, 0.20)
         Sfx.play("hit", -4.0, 0.86)
 
 
@@ -573,20 +846,31 @@ func _do_axe_light_hit() -> void:
 
 
 func _do_axe_hit() -> void:
-    Sfx.play("slam", -7.0, randf_range(0.92, 1.02))
-    Juice.shake(3.5, 0.16)
-    _swing_t = 0.18
-    _swing_radius = AXE_REACH
-    _swing_color = Color(1.0, 0.82, 0.38)
-    var hits := _hit_enemies_front(AXE_REACH, AXE_DAMAGE, AXE_KNOCKBACK, 34.0)
+    var stage := clampi(_heavy_stage, 0, 2)
+    var reach := AXE_REACH + AXE_CHARGE_REACH_BONUS[stage]
+    Sfx.play("slam", -7.0 + float(stage), randf_range(0.92, 1.02) - 0.04 * stage)
+    Juice.shake(3.8 + 1.2 * stage, 0.16 + 0.04 * stage)
+    Juice.ui_shake(2.6 + 1.2 * stage, 0.18 + 0.03 * stage)
+    _swing_t = 0.18 + 0.02 * stage
+    _swing_radius = reach
+    _swing_color = Color(1.0, 0.82 + 0.02 * stage, 0.38 + 0.06 * stage)
+    var hits := _hit_enemies_front(reach, AXE_DAMAGE * AXE_CHARGE_DAMAGE_MULT[stage], AXE_CHARGE_KNOCKBACK[stage], 34.0 + 2.0 * stage)
     if hits > 0:
-        _hit_feedback(0.07, 4.5)
-        Sfx.play("hit", -4.0, 0.88)
+        _hit_feedback(0.07 + 0.02 * stage, 4.5 + 0.7 * stage)
+        Sfx.play("hit", -4.0 + float(stage), 0.88 - 0.05 * stage)
+        if stage >= 2:
+            _spawn_text("二段重击!", global_position + Vector2(0.0, -42.0), Color(1.0, 0.90, 0.56))
 
 
 func _do_spin_hit() -> void:
     var dmg := _scaled_damage(SPIN_DAMAGE)
     var hits := 0
+    _recoil_t = SPIN_RECOIL_TIME
+    _recoil_max = SPIN_RECOIL_TIME
+    _spin_shock_t = 0.20
+    velocity.x = -facing * SPIN_RECOIL_SPEED
+    Juice.shake(4.4, 0.20)
+    Juice.ui_shake(3.8, 0.22)
     for node in get_tree().get_nodes_in_group("enemies"):
         if not is_instance_valid(node):
             continue
@@ -603,10 +887,8 @@ func _do_spin_hit() -> void:
             node.take_damage(dmg, dir, SPIN_KNOCKBACK, face)
             hits += 1
     if hits > 0:
-        _hit_feedback(0.07, 4.0)
+        _hit_feedback(0.07, 4.4)
         Sfx.play("hit", -4.0, 0.9)
-    else:
-        Juice.shake(1.5, 0.1)
 
 
 func can_clash_with(enemy: Node) -> bool:
@@ -626,7 +908,8 @@ func can_clash_with(enemy: Node) -> bool:
     if absf(diff.y) > 28.0:
         return false
     var forward := diff.x * facing
-    if forward < -4.0 or forward > BLADE_REACH + 10.0:
+    var reach := EMPOWERED_BLADE_REACH if _attack_empowered else BLADE_REACH
+    if forward < -4.0 or forward > reach + 10.0:
         return false
     return enemy.can_strike_point(global_position)
 
@@ -637,6 +920,10 @@ func resolve_clash(enemy: Node) -> void:
         return
     _clash_lock = 0.35
     var dir := 1 if (enemy as Node2D).global_position.x >= global_position.x else -1
+    _cancel_charge()
+    _attack_empowered = false
+    _lunge_left = 0.0
+    _recoil_t = 0.0
     _active_t = 0.0
     _swing_t = 0.0
     _attack_kind = ""
@@ -654,6 +941,7 @@ func resolve_clash(enemy: Node) -> void:
         velocity.y = -80.0
     _parry_flash_t = 0.25
     _hit_feedback(0.06, 3.5)
+    Juice.ui_shake(3.2, 0.20)
     Sfx.play("parry", -2.0, 0.80)
     _spawn_text("拼刀!", global_position + Vector2(0.0, -36.0), Color(1.0, 0.86, 0.52))
 
@@ -779,6 +1067,7 @@ func _parry_success(at_pos: Vector2, label: String) -> void:
     _flash = 0.14
     _parry_flash_t = 0.25
     _hit_feedback(0.085, 3.0)
+    Juice.ui_shake(2.4, 0.16)
     Sfx.play("parry", -3.0, randf_range(0.97, 1.05))
     GameState.add_offering(face, OFFERING_PARRY)
     _spawn_text(label, global_position + Vector2(0.0, -36.0), Color(1.0, 0.88, 0.55))
@@ -789,7 +1078,14 @@ func _parry_success(at_pos: Vector2, label: String) -> void:
 
 func _take_full_hit(amount: int, src_dir: int, _from_pos: Vector2) -> void:
     var scaled := int(ceil(amount * (1.0 + 0.08 * obsession_stacks)))
+    _cancel_charge()
+    _attack_empowered = false
+    _lunge_left = 0.0
+    _recoil_t = 0.0
+    _muzzle_t = 0.0
+    _spin_shock_t = 0.0
     _hit_feedback(0.05, 4.0)
+    Juice.ui_shake(3.4, 0.22)
     Sfx.play("hurt", -3.0, randf_range(0.95, 1.05))
     _apply_damage(scaled)
     if state == State.DEAD:
@@ -814,6 +1110,12 @@ func _apply_damage(value: int) -> void:
     if hp <= 0:
         state = State.DEAD
         _attack_kind = ""
+        _cancel_charge()
+        _empowered_light = false
+        _attack_empowered = false
+        _lunge_left = 0.0
+        _trail_points.clear()
+        _trail_ages.clear()
         velocity = Vector2(-facing * 70.0, -130.0)
         died.emit()
 
@@ -835,6 +1137,26 @@ func _stagger_attacker(pos: Vector2, seconds: float) -> void:
         best.stagger(seconds)
 
 
+func _age_trail(delta: float) -> void:
+    var i := _trail_ages.size() - 1
+    while i >= 0:
+        _trail_ages[i] += delta
+        if _trail_ages[i] >= TRAIL_LIFE:
+            _trail_ages.remove_at(i)
+            _trail_points.remove_at(i)
+        i -= 1
+
+
+func _update_trail(delta: float) -> void:
+    _age_trail(delta)
+    if _charging and face == Face.DEFIANT and absf(velocity.x) > 24.0:
+        _trail_points.append(global_position)
+        _trail_ages.append(0.0)
+        while _trail_points.size() > TRAIL_MAX_POINTS:
+            _trail_points.pop_front()
+            _trail_ages.pop_front()
+
+
 func _draw() -> void:
     var body := Color(0.90, 0.76, 0.42) if face == Face.DEVOUT else Color(0.68, 0.24, 0.18)
     if _flash > 0.0:
@@ -846,7 +1168,11 @@ func _draw() -> void:
         draw_rect(Rect2(-16, 10, 32, 7), body.darkened(0.2))
         return
 
+    _draw_charge_trail()
+    _draw_lunge_streaks()
+    _draw_recoil_streaks()
     draw_rect(Rect2(-9, 16, 18, 3), Color(0.0, 0.0, 0.0, 0.35))
+    draw_set_transform(_jitter, 0.0, Vector2.ONE)
     draw_rect(Rect2(-6, 4, 5, 13), body.darkened(0.35))
     draw_rect(Rect2(1, 4, 5, 13), body.darkened(0.35))
     draw_rect(Rect2(-7, -10, 14, 16), body)
@@ -859,6 +1185,10 @@ func _draw() -> void:
     else:
         draw_arc(Vector2(0, -26), 8.5, PI + 0.35, TAU - 0.35, 12, Color(0.85, 0.30, 0.22, 0.85), 1.5)
         _draw_blades()
+
+    if _charging:
+        _draw_charge_aura()
+        _draw_charge_flash()
 
     if state == State.BLOCK:
         var b0 := -1.15 if facing == 1 else PI - 1.15
@@ -881,17 +1211,150 @@ func _draw() -> void:
     if _swing_t > 0.0:
         var a0 := -0.9 if facing == 1 else PI - 0.9
         var a1 := 0.9 if facing == 1 else PI + 0.9
-        draw_arc(Vector2(facing * 4.0, -2.0), _swing_radius, a0, a1, 12, _swing_color, 3.0)
+        var center := Vector2(facing * 4.0, -2.0)
+        if _attack_kind == "blade" and _attack_empowered:
+            # 强化普攻：更宽、更亮的金色三层斩弧，压过普通双刀的小红弧。
+            draw_arc(center, _swing_radius + 4.0, a0 - 0.08, a1 + 0.08, 16, Color(1.0, 0.52, 0.22, 0.82), 5.5)
+            draw_arc(center, _swing_radius, a0 - 0.13, a1 + 0.13, 16, Color(1.0, 0.94, 0.72, 0.96), 2.8)
+            draw_arc(center, _swing_radius - 7.0, a0 + 0.12, a1 - 0.12, 12, Color(1.0, 0.76, 0.38, 0.7), 1.8)
+        elif _attack_kind == "axe" and _heavy_stage > 0:
+            # 蓄力重击：在斧刃主弧之外叠能量弧与向外的金色冲击线。
+            var extra := 3.0 * float(_heavy_stage)
+            draw_arc(center, _swing_radius + extra, a0 - 0.10, a1 + 0.10, 18, Color(1.0, 0.90, 0.56, 0.58), 1.5 + 0.6 * _heavy_stage)
+            for j in range(-2, 3):
+                var angle := float(j) * 0.32
+                var ray_dir := Vector2(facing * cos(angle), sin(angle))
+                var inner := center + ray_dir * (_swing_radius - 2.0)
+                var outer := center + ray_dir * (_swing_radius + 7.0 + 4.0 * float(_heavy_stage))
+                draw_line(inner, outer, Color(1.0, 0.93, 0.68, 0.86), 1.5)
+            draw_arc(center, _swing_radius, a0, a1, 12, Color(1.0, 0.98, 0.86, 0.95), 3.5 + 0.5 * _heavy_stage)
+        elif _attack_kind == "dual_heavy":
+            draw_arc(center, _swing_radius + 5.0, a0 - 0.10, a1 + 0.10, 16, Color(1.0, 0.84, 0.58, 0.72), 2.0)
+        else:
+            draw_arc(center, _swing_radius, a0, a1, 12, _swing_color, 3.0)
     if _spin_t > 0.0:
         var ang := _spin_t * 24.0
         for i in 2:
             var start := ang + float(i) * PI
             draw_arc(Vector2.ZERO, SPIN_RADIUS * 0.82, start, start + 1.6, 8, Color(1.0, 0.55, 0.32, 0.9), 3.0)
             draw_arc(Vector2.ZERO, SPIN_RADIUS * 0.55, start + PI, start + PI + 1.2, 8, Color(1.0, 0.82, 0.6, 0.65), 2.0)
+    if _spin_shock_t > 0.0:
+        var shock_t := 1.0 - clampf(_spin_shock_t / 0.20, 0.0, 1.0)
+        var shock_r := SPIN_RADIUS * (0.4 + 0.72 * shock_t)
+        draw_arc(Vector2.ZERO, shock_r, 0.0, TAU, 28, Color(1.0, 0.76, 0.46, 1.0 - shock_t), 2.0 + 1.5 * (1.0 - shock_t))
+        draw_arc(Vector2.ZERO, shock_r * 0.72, PI * 0.2, PI * 1.2, 12, Color(1.0, 0.95, 0.82, 0.65 * (1.0 - shock_t)), 1.2)
     if _burst_t > 0.0:
         var t := 1.0 - (_burst_t / 0.22)
         var r := _burst_radius * (0.4 + 0.6 * t)
         draw_arc(Vector2.ZERO, r, 0.0, TAU, 24, Color(1.0, 0.9, 0.7, 1.0 - t), 2.0)
+    _draw_muzzle_flash()
+    draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+
+
+func _draw_charge_aura() -> void:
+    var pulse := 0.5 + 0.5 * sin(_anim_t * 21.0)
+    if face == Face.DEVOUT:
+        var ratio := clampf(_charge_time / AXE_CHARGE_STAGE_2, 0.0, 1.0)
+        var ring := Color(1.0, 0.72 + 0.15 * ratio, 0.30 + 0.22 * ratio, 0.30 + 0.28 * ratio)
+        draw_arc(Vector2(0.0, -8.0), 20.0 + 2.0 * pulse + 2.0 * _charge_stage, 0.0, TAU, 24, ring, 1.5)
+        if _charge_stage >= 1:
+            var swirl := _anim_t * 2.4
+            draw_arc(Vector2(0.0, -8.0), 26.0 + 2.0 * pulse, swirl, swirl + 1.55, 10, Color(1.0, 0.93, 0.66, 0.72), 1.8)
+            draw_arc(Vector2(0.0, -8.0), 26.0 + 2.0 * pulse, swirl + PI, swirl + PI + 1.55, 10, Color(1.0, 0.93, 0.66, 0.72), 1.8)
+        if _charge_stage >= 2:
+            for i in 4:
+                var ang := _anim_t * 5.0 + float(i) * PI * 0.5
+                var gp := Vector2(cos(ang) * 27.0, -8.0 + sin(ang) * 12.0)
+                draw_circle(gp, 1.4 + 0.8 * pulse, Color(1.0, 0.95, 0.72, 0.62 + 0.3 * pulse))
+    else:
+        draw_arc(Vector2(0.0, -8.0), 21.0 + 2.0 * pulse, 0.0, TAU, 24, Color(1.0, 0.48, 0.22, 0.32 + 0.24 * pulse), 1.8)
+        draw_arc(Vector2(0.0, -8.0), 26.0 + 3.0 * pulse, -2.75, -0.55, 10, Color(1.0, 0.74, 0.34, 0.62), 1.6)
+        draw_arc(Vector2(0.0, -8.0), 26.0 + 3.0 * pulse, PI - 2.75, PI - 0.55, 10, Color(1.0, 0.74, 0.34, 0.62), 1.6)
+
+
+func _draw_charge_flash() -> void:
+    if _charge_flash_t <= 0.0:
+        return
+    var f := charge_flash_strength()
+    var t := 1.0 - f
+    var col := _charge_flash_color
+    var maxed := face == Face.DEVOUT and _charge_flash_stage >= 2
+    var center := Vector2(facing * 16.0, -34.0) if face == Face.DEVOUT else Vector2(facing * 6.0, -14.0)
+    var size_mul := 1.25 if maxed else 1.0
+    var halo_r := (18.0 + 24.0 * t) * size_mul
+    draw_circle(center, halo_r, Color(col.r, col.g, col.b, 0.22 * f))
+    draw_circle(center, halo_r * 0.52, Color(1.0, 0.94, 0.80, 0.34 * f))
+    draw_arc(center, (8.0 + 34.0 * t) * size_mul, 0.0, TAU, 30, Color(col.r, col.g, col.b, f), 2.0 + 1.5 * f)
+    if maxed:
+        draw_arc(center, (18.0 + 40.0 * t) * size_mul, 0.0, TAU, 32, Color(1.0, 0.97, 0.84, 0.68 * f), 1.6)
+    var rays := 8 if maxed else 4
+    var long_len := (12.0 + 19.0 * t) * size_mul
+    for i in rays:
+        var ang := TAU * float(i) / float(rays) + _anim_t * 0.6
+        var dv := Vector2(cos(ang), sin(ang))
+        var inner := 2.5 + 2.0 * t
+        var outer := long_len * (1.0 if i % 2 == 0 else 0.64)
+        draw_line(center + dv * inner, center + dv * outer, Color(1.0, 0.97, 0.87, 0.15 + 0.85 * f), 2.0 if maxed else 1.5)
+    draw_circle(center, 2.0 + 4.5 * f, Color(1.0, 1.0, 0.96, minf(1.0, f + 0.2)))
+
+
+func _draw_charge_trail() -> void:
+    var count := _trail_points.size()
+    if count < 2:
+        return
+    # 一条连续的纯色残影带：尾尖窄、靠身体渐宽；每一段都是同一种颜色、同一不透明度。
+    # 不按年龄改 alpha、不画多层矩形/圆，旧点到期直接裁掉，所以不会叠出渐变或深浅条纹。
+    for i in range(1, count):
+        var a := _trail_points[i - 1] - global_position + Vector2(0.0, -7.0)
+        var b := _trail_points[i] - global_position + Vector2(0.0, -7.0)
+        var tangent := b - a
+        if tangent.length_squared() < 0.0001:
+            continue
+        var normal := Vector2(-tangent.y, tangent.x).normalized()
+        var u0 := float(i - 1) / float(count - 1)
+        var u1 := float(i) / float(count - 1)
+        var half0 := lerpf(TRAIL_TIP_HALF, TRAIL_BODY_HALF, pow(u0, 0.85))
+        var half1 := lerpf(TRAIL_TIP_HALF, TRAIL_BODY_HALF, pow(u1, 0.85))
+        draw_colored_polygon(PackedVector2Array([
+            a + normal * half0, b + normal * half1,
+            b - normal * half1, a - normal * half0,
+        ]), TRAIL_COLOR)
+
+
+func _draw_lunge_streaks() -> void:
+    if _attack_kind != "dual_heavy" or _lunge_left <= 0.0:
+        return
+    var k := clampf(1.0 - _lunge_left / DUAL_LUNGE_DISTANCE, 0.0, 1.0)
+    for i in 5:
+        var y := -23.0 + float(i) * 6.0
+        var length := 16.0 + 22.0 * k + float(i % 3) * 6.0
+        var start := Vector2(-facing * 8.0, y)
+        var finish := Vector2(-facing * (8.0 + length), y + 1.0)
+        # 突刺速度线沿用残影的同一朱红纯色，突刺中也保持干净的剪影。
+        draw_line(start, finish, TRAIL_COLOR, 1.5 if i % 2 == 0 else 1.0)
+
+
+func _draw_recoil_streaks() -> void:
+    if _recoil_t <= 0.0 or (_attack_kind != "beam" and _attack_kind != "spin"):
+        return
+    var rk := clampf(_recoil_t / maxf(_recoil_max, 0.001), 0.0, 1.0)
+    for i in 3:
+        var y := -24.0 + float(i) * 8.0
+        var start := Vector2(facing * (12.0 + float(i) * 3.0), y)
+        var finish := Vector2(facing * (24.0 + float(i) * 6.0 + 12.0 * rk), y)
+        draw_line(start, finish, Color(1.0, 0.92, 0.68, 0.55 * rk), 1.5)
+
+
+func _draw_muzzle_flash() -> void:
+    if _muzzle_t <= 0.0:
+        return
+    var m := clampf(_muzzle_t / MUZZLE_FLASH_TIME, 0.0, 1.0)
+    var mc := Vector2(facing * 28.0, -12.0)
+    draw_circle(mc, 2.0 + 5.0 * m, Color(1.0, 0.94, 0.72, 0.78 * m))
+    for i in 3:
+        var ang := float(i - 1) * 0.50
+        var dv := Vector2(facing * cos(ang), sin(ang))
+        draw_line(mc + dv * 3.0, mc + dv * (12.0 + 17.0 * m), Color(1.0, 0.93, 0.68, 0.92 * m), 2.0)
 
 
 func _draw_staff() -> void:
