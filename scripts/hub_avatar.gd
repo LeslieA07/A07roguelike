@@ -1,7 +1,7 @@
 extends Node2D
 class_name HubAvatar
 ## 大厅里的可走动小人：原点在脚下，面朝左右。
-## 大厅里翻面只换外观（顺面金袍持杖 / 逆面红袍双刃），不带任何战斗数值。
+## 身体使用与关卡共用的手绘立绘；大厅里翻面只换外观（顺面原色持杖 / 逆面暗红调双刃），不带任何战斗数值。
 
 var face: int = Player.Face.DEVOUT
 var facing: int = 1
@@ -22,29 +22,14 @@ func flip_face() -> void:
 
 
 func _draw() -> void:
-    var body := Color(0.90, 0.76, 0.42) if face == Player.Face.DEVOUT else Color(0.68, 0.24, 0.18)
     # 脚下投影
     _ellipse(Vector2(0, 1), 12.0, 3.2, Color(0.0, 0.0, 0.0, 0.42))
 
     var walk := sin(anim_t * 11.0) if moving else 0.0
-    var bob := (absf(walk) * 1.4) if moving else (0.6 + 0.6 * sin(anim_t * 1.9))
-    var y0 := -bob
-    var stride := walk * 2.4
-    var leg_dark := body.darkened(0.42)
-
-    # 腿（走路时前后错开）
-    draw_rect(Rect2(-6.0 + stride, -13.0 + y0, 5.0, 13.0), leg_dark)
-    draw_rect(Rect2(1.0 - stride, -13.0 + y0, 5.0, 13.0), leg_dark)
-    draw_rect(Rect2(-7.0 + stride, -2.0 + y0, 6.0, 2.0), leg_dark.darkened(0.3))
-    draw_rect(Rect2(1.0 - stride, -2.0 + y0, 6.0, 2.0), leg_dark.darkened(0.3))
-
-    # 躯干与头
-    draw_rect(Rect2(-7.0, -29.0 + y0, 14.0, 16.0), body)
-    draw_rect(Rect2(-7.0, -29.0 + y0, 14.0, 2.0), body.lightened(0.18))
-    draw_rect(Rect2(-7.0, -15.0 + y0, 14.0, 2.0), body.darkened(0.25))
-    draw_circle(Vector2(0.0, -36.0 + y0), 7.0, body.lightened(0.15))
-    # 眼睛随朝向
-    draw_rect(Rect2(float(facing) * 3.0 - 1.0, -38.0 + y0, 2.0, 2.0), Color(0.1, 0.08, 0.06))
+    # 原画只有完整待机姿势：走动和待机只做整像素呼吸/踏步，不插值拉伸像素画。
+    var bob_px := roundf(absf(walk) * 1.4) if moving else roundf(0.6 + 0.6 * sin(anim_t * 1.9))
+    var y0 := -bob_px
+    HeroArt.draw_standing(self, facing, Vector2(0.0, y0), HeroArt.tint_for_face(face == Player.Face.DEVOUT))
 
     if face == Player.Face.DEVOUT:
         # 光环

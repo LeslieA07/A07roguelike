@@ -1337,26 +1337,29 @@ func _update_trail(delta: float) -> void:
 
 
 func _draw() -> void:
-    var body := Color(0.90, 0.76, 0.42) if face == Face.DEVOUT else Color(0.68, 0.24, 0.18)
-    if _flash > 0.0:
-        body = Color(1.0, 1.0, 1.0)
-    elif _invuln > 0.0:
-        body.a = 0.75
-
     if state == State.DEAD:
-        draw_rect(Rect2(-16, 10, 32, 7), body.darkened(0.2))
+        # 倒地仍使用同一张立绘：以脚底为轴朝面向倒下并压暗，不再退回灰盒矩形。
+        draw_set_transform(Vector2(0.0, 6.0) + _jitter, PI * 0.5, Vector2(float(facing), 1.0))
+        draw_texture_rect(
+            HeroArt.TEXTURE,
+            Rect2(-HeroArt.SIZE.x * 0.5, -HeroArt.SIZE.y, HeroArt.SIZE.x, HeroArt.SIZE.y),
+            false,
+            HeroArt.FALLEN_TINT
+        )
+        draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
         return
 
     _draw_charge_trail()
     _draw_lunge_streaks()
     _draw_recoil_streaks()
     draw_rect(Rect2(-9, 16, 18, 3), Color(0.0, 0.0, 0.0, 0.35))
+    # 手绘立绘仅用于主角身体；残影、武器、光环和招式特效仍由下面的绘制流程处理。
+    var hit_flash := _flash > 0.0
+    var hero_tint := Color.WHITE if hit_flash else HeroArt.tint_for_face(face == Face.DEVOUT)
+    if not hit_flash and _invuln > 0.0:
+        hero_tint.a = 0.75
+    HeroArt.draw_standing(self, facing, Vector2(0.0, 17.0) + _jitter, hero_tint, hit_flash)
     draw_set_transform(_jitter, 0.0, Vector2.ONE)
-    draw_rect(Rect2(-6, 4, 5, 13), body.darkened(0.35))
-    draw_rect(Rect2(1, 4, 5, 13), body.darkened(0.35))
-    draw_rect(Rect2(-7, -10, 14, 16), body)
-    draw_circle(Vector2(0, -17), 7.0, body.lightened(0.15))
-    draw_rect(Rect2(facing * 3 - 1, -19, 2, 2), Color(0.1, 0.08, 0.06))
 
     if face == Face.DEVOUT:
         draw_arc(Vector2(0, -26), 8.5, 0.0, TAU, 16, Color(0.95, 0.82, 0.40, 0.75), 1.5)
