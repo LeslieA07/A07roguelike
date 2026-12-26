@@ -126,8 +126,9 @@ func _draw() -> void:
             draw_rect(Rect2(-13.0, -2.0, 26.0, 4.0), Color(1.0, 0.85, 0.40, 0.88))
             draw_rect(Rect2(-11.0, -1.0, 22.0, 2.0), Color(1.0, 0.98, 0.86))
         Kind.ORB:
-            draw_circle(Vector2.ZERO, 5.0, Color(0.62, 0.24, 0.48))
-            draw_arc(Vector2.ZERO, 7.0, 0.0, TAU, 14, Color(0.90, 0.45, 0.65, 0.65), 1.0)
+            # 蓄能重弹半径更大；读招时能一眼分出普通光弹与可破招的重弹。
+            draw_circle(Vector2.ZERO, radius, Color(0.62, 0.24, 0.48))
+            draw_arc(Vector2.ZERO, radius + 2.0, 0.0, TAU, 16, Color(0.90, 0.45, 0.65, 0.65), 1.0)
         Kind.REFLECT:
             draw_circle(Vector2.ZERO, 5.0, Color(0.95, 0.65, 0.30))
             draw_circle(Vector2.ZERO, 2.0, Color(1.0, 0.96, 0.82))

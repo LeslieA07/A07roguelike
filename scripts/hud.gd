@@ -515,7 +515,7 @@ class HudCanvas extends Control:
         var accent := Color(0.96, 0.76, 0.36)
         var title := "顺面 · 蓄力"
         var status := "蓄力中"
-        var footer := "松开释放 · 二段伤害最高"
+        var footer := "松开释放 · 一段起可破金框"
         var ready := false
         if defiant:
             accent = Color(1.0, 0.49, 0.25)
@@ -537,6 +537,8 @@ class HudCanvas extends Control:
                 accent = Color(1.0, 0.82, 0.44)
                 status = "一段"
                 ready = true
+            if stage >= 1:
+                footer = "可破金框 · 空挥受重罚"
         if ready:
             accent = accent.lerp(Color(1.0, 0.97, 0.85), 0.12 + 0.18 * pulse)
         if flash > 0.0:

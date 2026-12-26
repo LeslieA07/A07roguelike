@@ -50,6 +50,10 @@ const AXE_CHARGE_STAGE_2 := 0.68
 const AXE_CHARGE_DAMAGE_MULT: Array[float] = [1.0, 1.3, 1.75]
 const AXE_CHARGE_KNOCKBACK: Array[float] = [170.0, 205.0, 240.0]
 const AXE_CHARGE_REACH_BONUS: Array[float] = [0.0, 3.0, 6.0]
+## 顺面重击松手后的起手延迟；加上 AXE_WINDUP 才是命中时刻。
+const HEAVY_RELEASE_LOCK := 0.04
+## 空挥追加的收招锁定（三段递增）；命中敌人但未破招只吃原本的完整后摇。
+const AXE_WHIFF_RECOVERY: Array[float] = [0.14, 0.18, 0.22]
 const AXE_CHARGE_FLASH_TIME := 0.26
 const AXE_CHARGE_MAX_FLASH_TIME := 0.36
 const BEAM_SPEED := 480.0
@@ -148,6 +152,7 @@ var _hold_armed := false
 var _hold_consumed := false
 var _hit_ids: Dictionary = {}
 var _axe_pending := -1.0
+var _heavy_whiff_penalty := 0.0
 var _beam_pending := -1.0
 var _spin_t := 0.0
 var _clash_lock := 0.0
@@ -279,6 +284,9 @@ func reset_for_room(pos: Vector2) -> void:
     velocity = Vector2.ZERO
     state = State.NORMAL
     _state_timer = 0.0
+    _heavy_whiff_penalty = 0.0
+    _axe_pending = -1.0
+    _beam_pending = -1.0
     _cancel_charge()
     _attack_kind = ""
     _active_t = 0.0
@@ -586,6 +594,7 @@ func _start_light() -> void:
     _attack_empowered = false
     _empowered_shake_done = false
     _heavy_stage = 0
+    _heavy_whiff_penalty = 0.0
     _lunge_left = 0.0
     _recoil_t = 0.0
     _muzzle_t = 0.0
@@ -657,6 +666,7 @@ func _start_heavy(stage: int = 0) -> void:
     _muzzle_t = 0.0
     _spin_shock_t = 0.0
     _heavy_stage = clampi(stage, 0, 2)
+    _heavy_whiff_penalty = 0.0
     _attack_kind = ""
     _hit_ids.clear()
     _axe_pending = -1.0
@@ -667,7 +677,8 @@ func _start_heavy(stage: int = 0) -> void:
         _attack_kind = "axe"
         _heavy_cd = AXE_CD
         _state_timer = 0.40 + 0.03 * _heavy_stage
-        _axe_pending = AXE_WINDUP
+        # 松手后先僵一小拍再挥出；攻击中不可格挡、闪避或换面取消。
+        _axe_pending = HEAVY_RELEASE_LOCK + AXE_WINDUP
         _swing_t = 0.26 + 0.02 * _heavy_stage
         _swing_radius = AXE_REACH + AXE_CHARGE_REACH_BONUS[_heavy_stage]
         _swing_color = Color(1.0, 0.80 + 0.03 * _heavy_stage, 0.34 + 0.08 * _heavy_stage)
@@ -958,12 +969,97 @@ func _do_axe_hit() -> void:
     _swing_t = 0.18 + 0.02 * stage
     _swing_radius = reach
     _swing_color = Color(1.0, 0.82 + 0.02 * stage, 0.38 + 0.06 * stage)
-    var hits := _hit_enemies_front(reach, AXE_DAMAGE * AXE_CHARGE_DAMAGE_MULT[stage], AXE_CHARGE_KNOCKBACK[stage], 34.0 + 2.0 * stage)
-    if hits > 0:
-        _hit_feedback(0.07 + 0.02 * stage, 4.5 + 0.7 * stage)
-        Sfx.play("hit", -4.0 + float(stage), 0.88 - 0.05 * stage)
-        if stage >= 2:
-            _spawn_text("二段重击!", global_position + Vector2(0.0, -42.0), Color(1.0, 0.90, 0.56))
+    var result := _scan_axe_break_hit(reach, AXE_DAMAGE * AXE_CHARGE_DAMAGE_MULT[stage], AXE_CHARGE_KNOCKBACK[stage], 34.0 + 2.0 * stage, stage)
+    var hits: int = result["hits"]
+    if hits <= 0:
+        # 空挥：吃完整收招并追加锁定；这段期间玩家仍在 ATTACK 态，不能格挡 / 闪避 / 换面。
+        var extra: float = AXE_WHIFF_RECOVERY[stage]
+        _state_timer += extra
+        _heavy_whiff_penalty = extra
+        _spawn_text("空挥!", global_position + Vector2(0.0, -42.0), Color(1.0, 0.62, 0.34))
+        return
+
+    var broken: int = result["broken"]
+    var intercepted: int = result["intercepted"]
+    var poise_hits: int = result["poise_hits"]
+    var gain: int = result["fire_gain"]
+    var stop := 0.07 + 0.02 * stage
+    var shake := 4.5 + 0.7 * stage
+    if broken > 0:
+        stop += 0.03
+        shake += 1.2
+    _hit_feedback(stop, shake)
+    Sfx.play("hit", -4.0 + float(stage), 0.88 - 0.05 * stage)
+    if stage >= 2:
+        _spawn_text("二段重击!", global_position + Vector2(0.0, -42.0), Color(1.0, 0.90, 0.56))
+
+    if broken > 0:
+        # 一次挥击即使同时破招多个敌人，也只发一份资源；只加火力，不加灵媒或额外祭品。
+        var granted := false
+        if gain > 0:
+            granted = GameState.add_fire(float(gain))
+        var text := "破招!"
+        if str(result["broken_tier"]) == "boss":
+            text = "破绽!"
+        if granted:
+            text += " 火力 +%d" % gain
+        _spawn_text(text, result["last_pos"], Color(1.0, 0.88, 0.42))
+        Sfx.play("parry", -4.0 + float(stage), 0.72)
+        Juice.ui_shake(2.8 + float(stage), 0.18)
+    elif intercepted > 0:
+        _spawn_text("截招 · 抗性封顶", result["last_pos"], Color(0.78, 0.86, 0.92))
+        Sfx.play("block", -5.0, 0.82)
+    elif poise_hits > 0:
+        _spawn_text("削势 -%d" % roundi(float(result["poise_damage"])), result["last_pos"], Color(1.0, 0.78, 0.42))
+        Sfx.play("charge_ready", -7.0, 0.72)
+
+
+## 顺面蓄力重击专用：以命中当帧逐敌判定是否处在可破招金框，并汇总这一挥的结果。
+func _scan_axe_break_hit(reach: float, base_damage: float, knockback: float, half_height: float, stage: int) -> Dictionary:
+    var summary := {
+        "hits": 0, "broken": 0, "intercepted": 0, "poise_hits": 0,
+        "fire_gain": 0, "poise_damage": 0.0, "broken_tier": "", "last_pos": global_position + Vector2(0.0, -42.0),
+    }
+    var dmg := _scaled_damage(base_damage)
+    for node in get_tree().get_nodes_in_group("enemies"):
+        if not is_instance_valid(node):
+            continue
+        var enemy := node as Node2D
+        if enemy == null:
+            continue
+        if node.has_method("is_dead") and node.is_dead():
+            continue
+        var diff := enemy.global_position - global_position
+        if absf(diff.y) > half_height:
+            continue
+        var forward := diff.x * facing
+        if forward < -6.0 or forward > reach + 12.0:
+            continue
+        if not node.has_method("take_damage"):
+            continue
+        summary["hits"] += 1
+        if stage >= 1 and node.has_method("take_break_hit"):
+            var outcome: Dictionary = node.take_break_hit(dmg, facing, knockback, face, stage)
+            match str(outcome.get("result", "normal")):
+                "broken":
+                    summary["broken"] += 1
+                    summary["fire_gain"] = maxi(int(summary["fire_gain"]), int(outcome.get("fire_gain", 0)))
+                    summary["broken_tier"] = str(outcome.get("tier", "normal"))
+                    summary["last_pos"] = enemy.global_position + Vector2(0.0, -48.0)
+                "intercepted":
+                    summary["intercepted"] += 1
+                    if int(summary["broken"]) == 0:
+                        summary["last_pos"] = enemy.global_position + Vector2(0.0, -48.0)
+                "poise":
+                    summary["poise_hits"] += 1
+                    summary["poise_damage"] = maxf(float(summary["poise_damage"]), float(outcome.get("poise_damage", 0.0)))
+                    if int(summary["broken"]) == 0 and int(summary["intercepted"]) == 0:
+                        summary["last_pos"] = enemy.global_position + Vector2(0.0, -56.0)
+                _:
+                    pass
+        else:
+            node.take_damage(dmg, facing, knockback, face)
+    return summary
 
 
 func _do_spin_hit() -> void:

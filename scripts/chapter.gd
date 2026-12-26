@@ -162,6 +162,8 @@ func _spawn_enemy(def: Dictionary) -> void:
     e.patrol_min_x = float(def.get("min_x", -1000000000.0))
     e.patrol_max_x = float(def.get("max_x", 1000000000.0))
     e.elite = bool(def.get("elite", false))
+    e.is_boss = bool(def.get("boss", false))
+    e.moveset = str(def.get("moveset", ""))
     if def.has("hp"):
         e.max_hp = int(def["hp"])
         e.hp = e.max_hp
