@@ -12,11 +12,35 @@ enum Face { DEVOUT, DEFIANT }
 enum State { NORMAL, ATTACK, BLOCK, PARRY, DASH, HURT, DEAD }
 
 # —— 共通 ——
-const GRAVITY := 980.0
+## 跳跃手感（全部按 60Hz 固定物理帧设计）：
+## 上升快、下落更快；顶点半重力悬停；按住 S/↓ 进一步加速下落并抬高终端速度。
+const GRAVITY := 1600.0
+const FALL_GRAVITY := 2560.0
+const CORPSE_GRAVITY := 980.0
+const JUMP_VELOCITY := -400.0
+## 松手时把仍向上的速度压到这个值，按住越久跳得越高。
+const JUMP_CUT_VELOCITY := -170.0
+const APEX_HANG_SPEED := 160.0
+const APEX_HANG_GRAVITY_MULT := 0.5
+const MAX_FALL_SPEED := 360.0
+const FAST_FALL_MAX_SPEED := 560.0
+const FAST_FALL_GRAVITY_MULT := 1.5
+## 离开地面后仍可起跳的物理帧数：6 帧 = 0.1 秒。
+const COYOTE_TICKS := 6
+## 落地前提前按跳的缓冲帧数：8 帧 ≈ 0.133 秒。
+const JUMP_BUFFER_TICKS := 8
+const CORNER_CORRECTION_PX := 4
+const CORNER_CEILING_NORMAL_Y := 0.7
+## 让路后留一丝净空：贴边也算接触，纯整数位移会让角色仍卡在砖角侧面。
+const CORNER_CLEARANCE_EPSILON := 0.01
+## 坠落回拉后的恢复：短暂收住水平速度；若还按着方向，须先松开才重新获得移动，
+## 防止一路按住方向时反复走回同一个坑。用整帧相位做可见闪烁。
+const RESPAWN_RECOVERY_LOCK := 0.25
+const RESPAWN_BLINK_PHASE_TICKS := 4
+const _NO_TICK := -1000000
 const MAX_HP := 100
 const DEVOUT_SPEED := 120.0
 const DEFIANT_SPEED := 150.0
-const JUMP_VELOCITY := -335.0
 const DASH_SPEED := 330.0
 const DASH_TIME := 0.14
 const DASH_COOLDOWN := 0.55
@@ -158,6 +182,15 @@ var _spin_t := 0.0
 var _clash_lock := 0.0
 var _parry_flash_t := 0.0
 var _anim_t := 0.0
+## 跳跃手感状态：_physics_tick 单调递增，其余窗口用整数 tick 记录，避免浮点计时误差。
+var _physics_tick := 0
+var _jump_pressed_tick := _NO_TICK
+var _coyote_until_tick := _NO_TICK
+var _jump_arc_active := false
+var _jump_cut_armed := false
+var _respawn_blink_until_tick := _NO_TICK
+var _respawn_recovery_lock := 0.0
+var _respawn_wait_for_move_release := false
 var _charging := false
 var _charge_time := 0.0
 var _charge_stage := 0
@@ -278,7 +311,7 @@ func is_empowered_attack() -> bool:
     return _attack_empowered
 
 
-func reset_for_room(pos: Vector2) -> void:
+func reset_for_room(pos: Vector2, invuln_time: float = 0.8) -> void:
     ## 第一章切房：清掉上一间残留的招式/位移/连段状态，保留生命、偏执层数与局内道具。
     position = pos
     velocity = Vector2.ZERO
@@ -310,10 +343,124 @@ func reset_for_room(pos: Vector2) -> void:
     _light_extras_done = false
     _xiangwu_pending = false
     _xueyong_pending = false
-    _invuln = maxf(_invuln, 0.8)
+    _jump_pressed_tick = _NO_TICK
+    _coyote_until_tick = _NO_TICK
+    _jump_arc_active = false
+    _jump_cut_armed = false
+    _respawn_blink_until_tick = _NO_TICK
+    _respawn_recovery_lock = 0.0
+    _respawn_wait_for_move_release = false
+    _invuln = invuln_time
+
+
+func _record_ground_contact() -> void:
+    ## 每次落地/站立后刷新土狼窗口：接下来 6 个离地物理帧内仍可起跳。
+    if is_on_floor():
+        _jump_arc_active = false
+        _jump_cut_armed = false
+        _coyote_until_tick = _physics_tick + COYOTE_TICKS
+
+
+func _has_buffered_jump() -> bool:
+    return _jump_pressed_tick != _NO_TICK and _physics_tick - _jump_pressed_tick <= JUMP_BUFFER_TICKS
+
+
+func _can_start_jump() -> bool:
+    return is_on_floor() or _physics_tick <= _coyote_until_tick
+
+
+func _start_jump() -> void:
+    ## 真实按键仍按住 → 全速起跳；已松手的落地缓冲 → 直接短跳，不吞键也不白送满跳。
+    var held := Input.is_action_pressed("jump")
+    velocity.y = JUMP_VELOCITY if held else JUMP_CUT_VELOCITY
+    _jump_arc_active = true
+    _jump_cut_armed = held
+    _jump_pressed_tick = _NO_TICK
+    _coyote_until_tick = _NO_TICK
+
+
+func _cancel_jump_state() -> void:
+    _jump_arc_active = false
+    _jump_cut_armed = false
+    _coyote_until_tick = _NO_TICK
+
+
+func _apply_air_gravity(delta: float) -> void:
+    ## 上升重力较小、下落重力较大；主动跳的顶点附近重力减半形成悬停。
+    if is_on_floor():
+        return
+    # 松手先切断上升，再计算这一帧重力；已松手的短跳不再进入顶点悬停，避免变成漂浮跳。
+    if _jump_cut_armed and not Input.is_action_pressed("jump"):
+        _jump_cut_armed = false
+        if velocity.y < JUMP_CUT_VELOCITY:
+            velocity.y = JUMP_CUT_VELOCITY
+    var down_held := Input.is_action_pressed("move_down")
+    var gravity := GRAVITY if velocity.y < 0.0 else FALL_GRAVITY
+    var max_fall := MAX_FALL_SPEED
+    # 只有仍然按住跳键的自然上升弧才在顶点减半重力；主动取消的上升弧不享受悬停。
+    if _jump_arc_active and _jump_cut_armed and not down_held and absf(velocity.y) < APEX_HANG_SPEED:
+        gravity *= APEX_HANG_GRAVITY_MULT
+    if down_held:
+        max_fall = FAST_FALL_MAX_SPEED
+        if velocity.y >= 0.0:
+            gravity = FALL_GRAVITY * FAST_FALL_GRAVITY_MULT
+    velocity.y = minf(velocity.y + gravity * delta, max_fall)
+
+
+func _try_corner_correct(delta: float) -> void:
+    ## 上升时头顶只蹭到砖角：在 4px 内找最近的可通行列，横移让路并保留上升速度。
+    if velocity.y >= 0.0:
+        return
+    var probe := Vector2(0.0, velocity.y * delta)
+    var ceiling_hit := KinematicCollision2D.new()
+    # 探针用零安全边距，避免引擎默认 0.08px 的安全余量把 4px 的擦碰算成需要让 5px；
+    # 真正执行移动的仍是 move_and_slide。
+    if not test_move(global_transform, probe, ceiling_hit, 0.0):
+        return
+    if ceiling_hit.get_normal().y <= CORNER_CEILING_NORMAL_Y:
+        return
+    var preferred := facing
+    var dir := Input.get_axis("move_left", "move_right")
+    if absf(dir) > 0.01:
+        preferred = int(signf(dir))
+    elif absf(velocity.x) > 1.0:
+        preferred = int(signf(velocity.x))
+    var sides: Array[int] = [preferred, -preferred]
+    for offset in range(1, CORNER_CORRECTION_PX + 1):
+        for side in sides:
+            var shift := Vector2(float(side) * (float(offset) + CORNER_CLEARANCE_EPSILON), 0.0)
+            # 先确认横移路径净空，再确认侧移后向上这一帧也净空；绝不钻进实心墙或宽天花板。
+            if test_move(global_transform, shift, null, 0.0):
+                continue
+            var shifted := global_transform.translated(shift)
+            if test_move(shifted, probe, null, 0.0):
+                continue
+            global_position += shift
+            return
+
+
+func begin_respawn_protection(duration: float, lock_time: float = RESPAWN_RECOVERY_LOCK) -> void:
+    ## 坠落回拉的短暂保护：绘制闪烁与无敌独立于普通受击/技能无敌。
+    ## 水平移动先锁住最短时间，并在方向键松开前保持锁定。
+    var ticks := maxi(roundi(duration * float(Engine.physics_ticks_per_second)), 1)
+    _respawn_blink_until_tick = _physics_tick + ticks
+    _respawn_recovery_lock = maxf(_respawn_recovery_lock, lock_time)
+    _respawn_wait_for_move_release = true
+
+
+func is_respawn_blinking() -> bool:
+    return _respawn_blink_until_tick > _physics_tick
+
+
+func is_respawn_blink_hidden() -> bool:
+    if not is_respawn_blinking():
+        return false
+    var remaining := _respawn_blink_until_tick - _physics_tick
+    return int((remaining - 1) / RESPAWN_BLINK_PHASE_TICKS) % 2 == 1
 
 
 func _physics_process(delta: float) -> void:
+    _physics_tick += 1
     _anim_t += delta
     _attack_cd = maxf(_attack_cd - delta, 0.0)
     _heavy_cd = maxf(_heavy_cd - delta, 0.0)
@@ -343,17 +490,22 @@ func _physics_process(delta: float) -> void:
     _fenguang_cd = maxf(_fenguang_cd - delta, 0.0)
     _qiangpai_cd = maxf(_qiangpai_cd - delta, 0.0)
     _daichang_cd = maxf(_daichang_cd - delta, 0.0)
+    _respawn_recovery_lock = maxf(_respawn_recovery_lock - delta, 0.0)
+    if _respawn_wait_for_move_release and absf(Input.get_axis("move_left", "move_right")) <= 0.01:
+        _respawn_wait_for_move_release = false
 
     if state == State.DEAD:
         velocity.x = move_toward(velocity.x, 0.0, 800.0 * delta)
         if not is_on_floor():
-            velocity.y += GRAVITY * delta
+            velocity.y += CORPSE_GRAVITY * delta
         _trail_points.clear()
         _trail_ages.clear()
         move_and_slide()
         queue_redraw()
         return
 
+    if Input.is_action_just_pressed("jump"):
+        _jump_pressed_tick = _physics_tick
     _tick_obsession(delta)
     _update_hold(delta)
 
@@ -363,6 +515,7 @@ func _physics_process(delta: float) -> void:
         if _state_timer <= 0.0:
             state = State.NORMAL
         move_and_slide()
+        _record_ground_contact()
         _age_trail(delta)
         queue_redraw()
         return
@@ -391,19 +544,22 @@ func _physics_process(delta: float) -> void:
             if _parry_timer <= 0.0:
                 _enter_parry_recovery()
         _:
-            if dir != 0.0:
-                facing = int(signf(dir))
-                var speed := (DEVOUT_SPEED if face == Face.DEVOUT else DEFIANT_SPEED) * GameState.move_speed_mult()
-                if _charging:
-                    speed *= DEVOUT_CHARGE_MOVE_MULT if face == Face.DEVOUT else DEFIANT_CHARGE_MOVE_MULT
-                velocity.x = dir * speed
-            else:
+            if _respawn_recovery_lock > 0.0 or _respawn_wait_for_move_release:
                 velocity.x = move_toward(velocity.x, 0.0, 1600.0 * delta)
-            if Input.is_action_just_pressed("jump") and is_on_floor():
-                velocity.y = JUMP_VELOCITY
+            else:
+                if dir != 0.0:
+                    facing = int(signf(dir))
+                    var speed := (DEVOUT_SPEED if face == Face.DEVOUT else DEFIANT_SPEED) * GameState.move_speed_mult()
+                    if _charging:
+                        speed *= DEVOUT_CHARGE_MOVE_MULT if face == Face.DEVOUT else DEFIANT_CHARGE_MOVE_MULT
+                    velocity.x = dir * speed
+                else:
+                    velocity.x = move_toward(velocity.x, 0.0, 1600.0 * delta)
+            if _has_buffered_jump() and _can_start_jump():
+                _start_jump()
 
     if not is_on_floor():
-        velocity.y += GRAVITY * delta
+        _apply_air_gravity(delta)
 
     if state == State.NORMAL:
         _handle_actions()
@@ -414,7 +570,14 @@ func _physics_process(delta: float) -> void:
         elif state == State.NORMAL and _hold_armed and not _hold_consumed and _hold_time >= HEAVY_HOLD_TIME and _heavy_cd <= 0.0:
             _begin_charge()
 
+    if velocity.y < 0.0:
+        _try_corner_correct(delta)
     move_and_slide()
+    if is_on_ceiling():
+        # 真正顶到砖底后取消上升弧，避免贴着天花板下落时还被当成顶点而缓慢漂浮。
+        _jump_arc_active = false
+        _jump_cut_armed = false
+    _record_ground_contact()
     _update_trail(delta)
     _jitter = charge_jitter()
     queue_redraw()
@@ -530,6 +693,8 @@ func _release_charge() -> void:
 func _start_dash() -> void:
     _cancel_charge()
     _hold_armed = false
+    _cancel_jump_state()
+    _jump_pressed_tick = _NO_TICK
     state = State.DASH
     _state_timer = DASH_TIME
     _dash_charges = maxi(_dash_charges - 1, 0)
@@ -1353,6 +1518,7 @@ func _take_full_hit(amount: int, src_dir: int, _from_pos: Vector2) -> void:
     _recoil_t = 0.0
     _muzzle_t = 0.0
     _spin_shock_t = 0.0
+    _cancel_jump_state()
     _hit_feedback(0.05, 4.0)
     Juice.ui_shake(3.4, 0.22)
     Sfx.play("hurt", -3.0, randf_range(0.95, 1.05))
@@ -1380,6 +1546,8 @@ func _apply_damage(value: int) -> void:
     EventBus.player_health_changed.emit(hp, max_hp)
     if hp <= 0:
         state = State.DEAD
+        _cancel_jump_state()
+        _jump_pressed_tick = _NO_TICK
         _attack_kind = ""
         _cancel_charge()
         _empowered_light = false
@@ -1443,6 +1611,10 @@ func _draw() -> void:
             HeroArt.FALLEN_TINT
         )
         draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+        return
+
+    if is_respawn_blink_hidden():
+        # 坠落回拉后的整副角色闪烁：暗相位整帧不绘制，与普通受击无敌的半透明区分。
         return
 
     _draw_charge_trail()

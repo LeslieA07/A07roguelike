@@ -7,6 +7,12 @@ const HUB_SCENE := "res://scenes/hub.tscn"
 const EXIT_ZONE := 30.0
 const FALL_Y := 320.0
 const FALL_DAMAGE := 10
+## 坠落回拉：留出离台沿的安全余量，短暂保护避免按住方向时立刻再次跌落。
+const FALL_SAFE_EDGE_INSET := 32.0
+const FALL_RESPAWN_INVULN := 0.6
+const FLOOR_SUPPORT_TOLERANCE := 2.5
+const PLAYER_HALF_WIDTH := 7.0
+const PLAYER_HALF_HEIGHT := 17.0
 const REWARD_CARD_COUNT := 3
 const EVENT_MEDIA := 10
 const EVENT_MEDIA_ALT := 15
@@ -210,20 +216,53 @@ func _physics_process(_delta: float) -> void:
         return
     if phase == Phase.FINISHED or phase == Phase.EVENT or phase == Phase.REWARD:
         return
-    if _player.is_on_floor() and _player.velocity.y >= -0.01 and _has_floor_support(_player.position):
-        _last_safe_pos = _player.position
+    if _player.is_on_floor() and _player.velocity.y >= -0.01:
+        var grounded := _safe_ground_at(_player.position)
+        if grounded.is_finite():
+            _last_safe_pos = grounded
     if _player.position.y > FALL_Y and not _player.is_dead():
         _on_player_fell()
 
 
 func _has_floor_support(pos: Vector2) -> bool:
     ## 只把真正踩在房间实体（地板 / 台阶）上的位置记为安全点，避免把空中坐标当成落点。
+    return _safe_ground_at(pos).is_finite()
+
+
+func _safe_ground_at(pos: Vector2) -> Vector2:
+    ## 返回当前所站连续同高地面内的安全落点：向里收 32px，不把人放回刚蹭到的台沿。
+    ## 多块同高且相连的地板先合并成一段；中间的真坑依然断开，不会跨坑取落点。
     var feet_y := pos.y + 17.0
+    var segments: Array[Vector2] = []
     for data in _room.get("solids", []):
         var r: Rect2 = data
-        if absf(r.position.y - feet_y) <= 2.5 and pos.x + 7.0 > r.position.x and pos.x - 7.0 < r.position.x + r.size.x:
-            return true
-    return false
+        if absf(r.position.y - feet_y) <= FLOOR_SUPPORT_TOLERANCE:
+            segments.append(Vector2(r.position.x, r.position.x + r.size.x))
+    var run_left := INF
+    var run_right := -INF
+    var support_top := INF
+    for segment in segments:
+        if pos.x + PLAYER_HALF_WIDTH > segment.x and pos.x - PLAYER_HALF_WIDTH < segment.y:
+            run_left = minf(run_left, segment.x)
+            run_right = maxf(run_right, segment.y)
+            support_top = feet_y
+    if not is_finite(run_left) or not is_finite(run_right):
+        return Vector2.INF
+    var expanded := true
+    while expanded:
+        expanded = false
+        for segment in segments:
+            if segment.x <= run_right + 0.5 and segment.y >= run_left - 0.5:
+                if segment.x < run_left:
+                    run_left = segment.x
+                    expanded = true
+                if segment.y > run_right:
+                    run_right = segment.y
+                    expanded = true
+    var safe_x := (run_left + run_right) * 0.5
+    if run_right - run_left >= FALL_SAFE_EDGE_INSET * 2.0:
+        safe_x = clampf(pos.x, run_left + FALL_SAFE_EDGE_INSET, run_right - FALL_SAFE_EDGE_INSET)
+    return Vector2(safe_x, support_top - PLAYER_HALF_HEIGHT)
 
 
 func _on_player_fell() -> void:
@@ -233,8 +272,12 @@ func _on_player_fell() -> void:
     if _player.is_dead() or phase == Phase.FINISHED:
         return
     CombatText.spawn(self, _player.global_position + Vector2(0.0, -34.0), "坠落 -%d" % FALL_DAMAGE, Color(0.94, 0.56, 0.42))
-    _player.reset_for_room(_last_safe_pos)
-    _player._invuln = maxf(_player._invuln, 1.0)
+    var respawn_pos := _last_safe_pos
+    var checked := _safe_ground_at(respawn_pos)
+    if checked.is_finite():
+        respawn_pos = checked
+    _player.reset_for_room(respawn_pos, FALL_RESPAWN_INVULN)
+    _player.begin_respawn_protection(FALL_RESPAWN_INVULN)
 
 
 # ───────────────────────────── 清场 / 奖励 ─────────────────────────────

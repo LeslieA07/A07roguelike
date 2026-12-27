@@ -44,7 +44,7 @@ func _key(code: int) -> InputEventKey:
 
 
 func _release_inputs() -> void:
-	for action in ["move_left", "move_right", "jump", "dash", "attack", "guard", "skill", "switch_face", "interact", "toggle_bots"]:
+	for action in ["move_left", "move_right", "move_down", "jump", "dash", "attack", "guard", "skill", "switch_face", "interact", "toggle_bots"]:
 		Input.action_release(action)
 
 
@@ -174,7 +174,8 @@ func _drive_right(chapter: Node, stop_x: float, max_frames: int = 1500) -> Dicti
 					need_jump = true
 			if need_jump:
 				Input.action_press("jump")
-				jump_frames = 3
+				# 可变跳高后，跑图驱动要像真人一样按住跳跃键跳满；3 帧是刚离地的短跳。
+				jump_frames = 20
 				jumps += 1
 		await get_tree().physics_frame
 		frames += 1
