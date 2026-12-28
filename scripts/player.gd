@@ -221,6 +221,7 @@ var _beam_cast_id := 0
 var _beam_hit_ids: Dictionary = {}
 var _qiangpai_cd := 0.0
 var _daichang_cd := 0.0
+var _hero_anim := HeroAnim.new()
 
 
 func _ready() -> void:
@@ -243,6 +244,22 @@ func _ready() -> void:
 
 func is_dead() -> bool:
     return state == State.DEAD
+
+
+func current_anim_clip() -> StringName:
+    return _hero_anim.body_clip
+
+
+func current_weapon_set() -> StringName:
+    return _hero_anim.weapon_set
+
+
+func current_weapon_clip() -> StringName:
+    return _hero_anim.weapon_clip
+
+
+func current_anim_frame() -> int:
+    return _hero_anim.body_frame
 
 
 func dash_charges() -> int:
@@ -351,6 +368,7 @@ func reset_for_room(pos: Vector2, invuln_time: float = 0.8) -> void:
     _respawn_recovery_lock = 0.0
     _respawn_wait_for_move_release = false
     _invuln = invuln_time
+    _hero_anim.reset(face == Face.DEVOUT)
 
 
 func _record_ground_contact() -> void:
@@ -501,6 +519,7 @@ func _physics_process(delta: float) -> void:
         _trail_points.clear()
         _trail_ages.clear()
         move_and_slide()
+        _update_hero_anim(delta)
         queue_redraw()
         return
 
@@ -517,6 +536,7 @@ func _physics_process(delta: float) -> void:
         move_and_slide()
         _record_ground_contact()
         _age_trail(delta)
+        _update_hero_anim(delta)
         queue_redraw()
         return
 
@@ -580,7 +600,30 @@ func _physics_process(delta: float) -> void:
     _record_ground_contact()
     _update_trail(delta)
     _jitter = charge_jitter()
+    _update_hero_anim(delta)
     queue_redraw()
+
+
+func _update_hero_anim(delta: float) -> void:
+    var swing_ratio := 0.0
+    if _swing_t > 0.0:
+        swing_ratio = clampf(1.0 - _swing_t / 0.18, 0.0, 1.0)
+    _hero_anim.update(delta, {
+        "dead": state == State.DEAD,
+        "hurt": state == State.HURT,
+        "dash": state == State.DASH,
+        "on_floor": is_on_floor(),
+        "vx": velocity.x,
+        "vy": velocity.y,
+        "devout": face == Face.DEVOUT,
+        "charging": _charging,
+        "charge_stage": _charge_stage,
+        "blocking": state == State.BLOCK,
+        "parrying": state == State.PARRY,
+        "attack_kind": _attack_kind if state == State.ATTACK else "",
+        "swing_ratio": swing_ratio,
+        "idle_bob": false,
+    })
 
 
 func _handle_actions() -> void:
@@ -1621,20 +1664,24 @@ func _draw() -> void:
     _draw_lunge_streaks()
     _draw_recoil_streaks()
     draw_rect(Rect2(-9, 16, 18, 3), Color(0.0, 0.0, 0.0, 0.35))
-    # 手绘立绘仅用于主角身体；残影、武器、光环和招式特效仍由下面的绘制流程处理。
+    # 手绘立绘/逐帧精灵表用于主角身体；武器层优先读外部像素序列帧，未提供时回退程序武器并跟随动作姿态。
     var hit_flash := _flash > 0.0
     var hero_tint := Color.WHITE if hit_flash else HeroArt.tint_for_face(face == Face.DEVOUT)
     if not hit_flash and _invuln > 0.0:
         hero_tint.a = 0.75
-    HeroArt.draw_standing(self, facing, Vector2(0.0, 17.0) + _jitter, hero_tint, hit_flash)
+    var feet := Vector2(0.0, 17.0) + _jitter
+    HeroArt.draw_body(self, _hero_anim, facing, feet, hero_tint, hit_flash)
+    var drew_weapon_sprite := HeroArt.draw_weapon_layer(self, _hero_anim, facing, feet, hero_tint, hit_flash)
     draw_set_transform(_jitter, 0.0, Vector2.ONE)
 
     if face == Face.DEVOUT:
-        draw_arc(Vector2(0, -26), 8.5, 0.0, TAU, 16, Color(0.95, 0.82, 0.40, 0.75), 1.5)
-        _draw_staff()
+        draw_arc(Vector2(0, -26) + _hero_anim.body_offset_px(), 8.5, 0.0, TAU, 16, Color(0.95, 0.82, 0.40, 0.75), 1.5)
+        if not drew_weapon_sprite:
+            _draw_staff()
     else:
-        draw_arc(Vector2(0, -26), 8.5, PI + 0.35, TAU - 0.35, 12, Color(0.85, 0.30, 0.22, 0.85), 1.5)
-        _draw_blades()
+        draw_arc(Vector2(0, -26) + _hero_anim.body_offset_px(), 8.5, PI + 0.35, TAU - 0.35, 12, Color(0.85, 0.30, 0.22, 0.85), 1.5)
+        if not drew_weapon_sprite:
+            _draw_blades()
 
     if _charging:
         _draw_charge_aura()
@@ -1808,31 +1855,51 @@ func _draw_muzzle_flash() -> void:
 
 
 func _draw_staff() -> void:
-    var sx := float(facing) * 12.0
-    draw_line(Vector2(sx, -30.0), Vector2(sx, 17.0), Color(0.85, 0.68, 0.34), 2.0)
-    var tip := Vector2(sx, -29.0)
+    var pose := _hero_anim.weapon_pose()
+    var off: Vector2 = pose.get("offset", Vector2.ZERO)
+    var angle: float = float(pose.get("angle", 0.0)) * float(facing)
+    var dir_x := float(facing)
+    var pivot := Vector2(dir_x * 10.0, -4.0) + Vector2(off.x * dir_x, off.y)
+
+    var base: Vector2 = pivot + Vector2(dir_x * 2.0, 21.0).rotated(angle)
+    var top: Vector2 = pivot + Vector2(dir_x * 2.0, -26.0).rotated(angle)
+    draw_line(top, base, Color(0.85, 0.68, 0.34), 2.0)
+    var tip_local := Vector2(dir_x * 2.0, -25.0)
     var pts := PackedVector2Array([
-        tip + Vector2(-facing * 1.0, -3.0),
-        tip + Vector2(facing * 12.0, -4.0),
-        tip + Vector2(facing * 16.0, 4.0),
-        tip + Vector2(facing * 9.0, 9.0),
-        tip + Vector2(-facing * 1.0, 5.0),
+        pivot + (tip_local + Vector2(-dir_x * 1.0, -3.0)).rotated(angle),
+        pivot + (tip_local + Vector2(dir_x * 12.0, -4.0)).rotated(angle),
+        pivot + (tip_local + Vector2(dir_x * 16.0, 4.0)).rotated(angle),
+        pivot + (tip_local + Vector2(dir_x * 9.0, 9.0)).rotated(angle),
+        pivot + (tip_local + Vector2(-dir_x * 1.0, 5.0)).rotated(angle),
     ])
     draw_colored_polygon(pts, Color(0.92, 0.92, 0.88))
-    draw_line(tip + Vector2(facing * 12.0, -4.0), tip + Vector2(facing * 16.0, 4.0), Color(1.0, 1.0, 1.0, 0.9), 1.0)
-    draw_rect(Rect2(sx - 2.0, -30.5, 4.0, 4.0), Color(0.78, 0.58, 0.25))
+    draw_line(
+        pivot + (tip_local + Vector2(dir_x * 12.0, -4.0)).rotated(angle),
+        pivot + (tip_local + Vector2(dir_x * 16.0, 4.0)).rotated(angle),
+        Color(1.0, 1.0, 1.0, 0.9),
+        1.0
+    )
+    var collar: Vector2 = pivot + (tip_local + Vector2(0.0, 0.5)).rotated(angle)
+    draw_rect(Rect2(collar.x - 2.0, collar.y - 2.0, 4.0, 4.0), Color(0.78, 0.58, 0.25))
     var glow := 0.65 + 0.35 * sin(_anim_t * 5.0)
-    draw_circle(tip + Vector2(0.0, -5.0), 2.8, Color(1.0, 0.88, 0.48, 0.30 + 0.25 * glow))
-    draw_circle(tip + Vector2(0.0, -5.0), 1.4, Color(1.0, 0.96, 0.78))
+    var gem: Vector2 = pivot + (tip_local + Vector2(0.0, -5.0)).rotated(angle)
+    draw_circle(gem, 2.8, Color(1.0, 0.88, 0.48, 0.30 + 0.25 * glow))
+    draw_circle(gem, 1.4, Color(1.0, 0.96, 0.78))
 
 
 func _draw_blades() -> void:
+    var pose := _hero_anim.weapon_pose()
+    var main_off: Vector2 = pose.get("main_offset", Vector2.ZERO)
+    var off_off: Vector2 = pose.get("off_offset", Vector2.ZERO)
+    var main_ang: float = float(pose.get("main_angle", 0.0)) * float(facing)
+    var off_ang: float = float(pose.get("off_angle", 0.0)) * float(facing)
+
     var steel := Color(0.93, 0.90, 0.84)
     var edge := Color(1.0, 0.55, 0.30)
-    var h1 := Vector2(facing * 9.0, -1.0)
-    var t1 := Vector2(facing * 24.0, -11.0)
-    var h2 := Vector2(-facing * 7.0, 2.0)
-    var t2 := Vector2(facing * 4.0, 13.0)
+    var h1 := Vector2(facing * 9.0, -1.0) + Vector2(main_off.x * float(facing), main_off.y)
+    var t1 := h1 + Vector2(facing * 15.0, -10.0).rotated(main_ang)
+    var h2 := Vector2(-facing * 7.0, 2.0) + Vector2(off_off.x * float(facing), off_off.y)
+    var t2 := h2 + Vector2(facing * 11.0, 11.0).rotated(off_ang)
     _draw_blade(h1, t1, steel, edge)
     _draw_blade(h2, t2, steel, edge)
     draw_circle(h1, 2.0, Color(0.78, 0.58, 0.25))
