@@ -1,17 +1,24 @@
 extends Node2D
 class_name HubBackdrop
-## 大厅背景：夜色小教堂（程序绘制，无贴图）。
-## 左：老祭司；中：祭坛与香炉（坛位越高越亮、蜡烛越多）；祭坛右侧：影子；右：赎罪券小贩；最右：朝圣之门。
-## 配色沿用主页：暖烛金 #c9a24a、深木 #2a1d16、暗红 #5a1a16。
+## 大厅背景：夜色机工礼拜堂（程序绘制，480×270 单屏）。
+## 从左到右：
+##   最左端阴影：未标侧门（无提示无箭头）
+##   左侧：焊坛老僧 + 祭坛底座（靠在一起、焊在底座上）
+##   底座右沿：醒来点地面蜡渍与线头
+##   中偏左（电缆阴影）：废片
+##   右侧：灰市执事摊位
+##   最右端：朝圣之门
 
 const W := 480.0
 const H := 270.0
 const FLOOR_Y := 218.0
-const ALTAR_X := 196.0
-const SHADOW_X := 258.0
+const SIDE_DOOR_X := 24.0
+const PRIEST_X := 76.0
+const ALTAR_X := 126.0
+const WAKE_X := 168.0
+const SHADOW_X := 218.0
+const VENDOR_X := 358.0
 const DOOR_X := 434.0
-const PRIEST_X := 58.0
-const VENDOR_X := 362.0
 
 const GOLD := Color(0.91, 0.71, 0.29)
 const RED := Color(0.85, 0.30, 0.22)
@@ -74,15 +81,17 @@ func _process(delta: float) -> void:
 
 func _draw() -> void:
     _draw_wall()
+    _draw_side_door()
     _draw_window()
     _draw_banners()
-    _draw_hanging_lamp(136.0, 37.0, 39.0)
-    _draw_hanging_lamp(289.0, 25.0, 27.0)
+    _draw_hanging_lamp(180.0, 35.0, 37.0)
+    _draw_hanging_lamp(298.0, 27.0, 29.0)
     _draw_door()
     _draw_floor()
+    _draw_wake_traces()
     _draw_altar()
-    _draw_shadow()
     _draw_priest()
+    _draw_shadow()
     _draw_vendor()
     _draw_smoke()
     _draw_motes()
@@ -97,6 +106,9 @@ func _draw_wall() -> void:
     for i in bands:
         var t := float(i) / float(bands - 1)
         draw_rect(Rect2(0.0, FLOOR_Y * float(i) / float(bands), W, FLOOR_Y / float(bands) + 1.0), top.lerp(bottom, t))
+    # 最左端角落压暗阴影（未标侧门隐在暗影里）
+    draw_rect(Rect2(0.0, 7.0, 44.0, FLOOR_Y - 7.0), Color(0.015, 0.012, 0.012, 0.52))
+    draw_rect(Rect2(44.0, 7.0, 14.0, FLOOR_Y - 7.0), Color(0.015, 0.012, 0.012, 0.24))
     # 石砖缝
     for row in 9:
         var y := 20.0 + row * 22.0
@@ -110,8 +122,8 @@ func _draw_wall() -> void:
     # 顶梁
     draw_rect(Rect2(0.0, 0.0, W, 7.0), Color("0a0807"))
     draw_rect(Rect2(0.0, 7.0, W, 1.0), Color(0.32, 0.25, 0.18, 0.5))
-    # 两根壁柱
-    for px in [112.0, 304.0]:
+    # 两根壁柱（隔开左侧祭坛区、中偏左电缆阴影区与右侧摊位区）
+    for px in [46.0, 282.0]:
         draw_rect(Rect2(px, 7.0, 14.0, FLOOR_Y - 7.0), Color(0.09, 0.075, 0.065, 0.55))
         draw_rect(Rect2(px, 7.0, 2.0, FLOOR_Y - 7.0), Color(0.34, 0.27, 0.2, 0.35))
         draw_rect(Rect2(px + 12.0, 7.0, 2.0, FLOOR_Y - 7.0), Color(0.0, 0.0, 0.0, 0.4))
@@ -122,6 +134,25 @@ func _draw_wall() -> void:
         draw_rect(Rect2(px - 3.0, FLOOR_Y - 10.0, 20.0, 1.0), Color(0.50, 0.40, 0.28, 0.5))
 
 
+func _draw_side_door() -> void:
+    ## 最左端阴影里的未标侧门：无标牌、无箭头、无发光引导。
+    var cx := SIDE_DOOR_X
+    var door_w := 20.0
+    var door_h := 58.0
+    var top_y := FLOOR_Y - door_h
+    var left_x := cx - door_w * 0.5
+    # 暗铁框
+    draw_rect(Rect2(left_x - 2.0, top_y - 2.0, door_w + 4.0, door_h + 2.0), Color(0.03, 0.025, 0.024, 0.92))
+    draw_rect(Rect2(left_x - 2.0, top_y - 2.0, door_w + 4.0, 1.0), Color(0.16, 0.14, 0.13, 0.45))
+    # 门扇
+    draw_rect(Rect2(left_x, top_y, door_w, door_h), Color(0.075, 0.068, 0.066, 0.96))
+    draw_rect(Rect2(left_x + 2.0, top_y + 4.0, door_w - 4.0, 22.0), Color(0.055, 0.05, 0.048, 0.9))
+    draw_rect(Rect2(left_x + 2.0, top_y + 30.0, door_w - 4.0, 22.0), Color(0.055, 0.05, 0.048, 0.9))
+    # 极暗门缝与把手
+    draw_rect(Rect2(left_x + door_w - 1.0, top_y, 1.0, door_h), Color(0.01, 0.01, 0.01, 0.9))
+    draw_rect(Rect2(left_x + door_w - 5.0, top_y + 31.0, 3.0, 1.5), Color(0.26, 0.24, 0.22, 0.55))
+
+
 func _draw_window() -> void:
     var cx := ALTAR_X
     var lv := clampf(float(GameState.altar_level), 0.0, 8.0)
@@ -130,79 +161,74 @@ func _draw_window() -> void:
     var glow := 0.05 + 0.04 * pulse + 0.02 * lv + 0.2 * flash
 
     # 尖拱外框 → 石框 → 玻璃底
-    draw_colored_polygon(_arch_points(cx, 52.0, 20.0, 118.0, 36.0, 10), Color("080706"))
-    draw_colored_polygon(_arch_points(cx, 49.0, 24.0, 115.0, 33.0, 10), Color("2e261f"))
-    draw_colored_polygon(_arch_points(cx, 47.0, 26.0, 114.0, 32.0, 10), Color("4a3d2f"))
-    var inner := _arch_points(cx, 44.0, 29.0, 112.0, 30.0, 10)
+    draw_colored_polygon(_arch_points(cx, 44.0, 20.0, 118.0, 34.0, 10), Color("080706"))
+    draw_colored_polygon(_arch_points(cx, 41.0, 24.0, 115.0, 31.0, 10), Color("2e261f"))
+    draw_colored_polygon(_arch_points(cx, 39.0, 26.0, 114.0, 30.0, 10), Color("4a3d2f"))
+    var inner := _arch_points(cx, 36.0, 29.0, 112.0, 28.0, 10)
     draw_colored_polygon(inner, Color("0c1014"))
 
     # 下段彩色玻璃：4 列 × 3 行
     var palette: Array[Color] = [Color("1f4a55"), Color("8a5620"), Color("5e211d"), Color("34264e")]
-    var col_w := 86.0 / 4.0
+    var col_w := 70.0 / 4.0
     for col in 4:
         for row in 3:
             var idx := (col * 2 + row) % 4
             var col_v := palette[idx]
             var bright := 0.82 + 0.18 * float((col + row) % 3) / 2.0
-            var x0 := cx - 43.0 + col * col_w
+            var x0 := cx - 35.0 + col * col_w
             var y0 := 60.0 + row * 17.0
             draw_rect(Rect2(x0 + 0.5, y0 + 0.5, col_w - 1.0, 16.0), col_v.darkened(1.0 - bright))
-            # 每格内的一点高光
-            draw_rect(Rect2(x0 + 3.0, y0 + 3.0, col_w - 9.0, 10.0), col_v.lightened(0.12 * bright + 0.05))
+            draw_rect(Rect2(x0 + 2.5, y0 + 3.0, col_w - 7.0, 10.0), col_v.lightened(0.12 * bright + 0.05))
 
-    # 上段尖拱玻璃：逐层收小
-    draw_colored_polygon(_arch_points(cx, 42.0, 32.0, 62.0, 28.0, 8), Color("1c4450"))
-    draw_colored_polygon(_arch_points(cx, 30.0, 38.0, 62.0, 20.0, 8), Color("7a4a1e"))
-    draw_colored_polygon(_arch_points(cx, 17.0, 45.0, 62.0, 11.0, 8), Color("9c6a26"))
-    draw_polyline(_closed(_arch_points(cx, 42.0, 32.0, 62.0, 28.0, 8)), Color(0.04, 0.035, 0.03, 0.9), 1.5)
-    draw_polyline(_closed(_arch_points(cx, 30.0, 38.0, 62.0, 20.0, 8)), Color(0.04, 0.035, 0.03, 0.9), 1.5)
-    draw_polyline(_closed(_arch_points(cx, 17.0, 45.0, 62.0, 11.0, 8)), Color(0.04, 0.035, 0.03, 0.9), 1.2)
+    # 上段尖拱玻璃
+    draw_colored_polygon(_arch_points(cx, 34.0, 32.0, 62.0, 26.0, 8), Color("1c4450"))
+    draw_colored_polygon(_arch_points(cx, 24.0, 38.0, 62.0, 18.0, 8), Color("7a4a1e"))
+    draw_colored_polygon(_arch_points(cx, 14.0, 45.0, 62.0, 10.0, 8), Color("9c6a26"))
+    draw_polyline(_closed(_arch_points(cx, 34.0, 32.0, 62.0, 26.0, 8)), Color(0.04, 0.035, 0.03, 0.9), 1.5)
+    draw_polyline(_closed(_arch_points(cx, 24.0, 38.0, 62.0, 18.0, 8)), Color(0.04, 0.035, 0.03, 0.9), 1.5)
+    draw_polyline(_closed(_arch_points(cx, 14.0, 45.0, 62.0, 10.0, 8)), Color(0.04, 0.035, 0.03, 0.9), 1.2)
 
     # 铅条分格
     for k in 3:
-        var lx := cx - 43.0 + col_w * float(k + 1)
+        var lx := cx - 35.0 + col_w * float(k + 1)
         draw_rect(Rect2(lx - 0.5, 60.0, 1.0, 51.0), Color(0.04, 0.035, 0.03, 0.95))
-    draw_rect(Rect2(cx - 43.0, 77.0, 86.0, 1.0), Color(0.04, 0.035, 0.03, 0.95))
-    draw_rect(Rect2(cx - 43.0, 94.0, 86.0, 1.0), Color(0.04, 0.035, 0.03, 0.95))
-    draw_rect(Rect2(cx - 43.0, 60.0, 86.0, 1.0), Color(0.04, 0.035, 0.03, 0.95))
+    draw_rect(Rect2(cx - 35.0, 77.0, 70.0, 1.0), Color(0.04, 0.035, 0.03, 0.95))
+    draw_rect(Rect2(cx - 35.0, 94.0, 70.0, 1.0), Color(0.04, 0.035, 0.03, 0.95))
+    draw_rect(Rect2(cx - 35.0, 60.0, 70.0, 1.0), Color(0.04, 0.035, 0.03, 0.95))
 
     # 中央圆徽：金环 + 炉火
-    draw_circle(Vector2(cx, 80.0), 19.0, Color("120f0d"))
-    draw_arc(Vector2(cx, 80.0), 18.0, 0.0, TAU, 28, GOLD, 2.2)
-    draw_arc(Vector2(cx, 80.0), 14.5, 0.0, TAU, 24, Color(0.55, 0.42, 0.22, 0.8), 1.0)
+    draw_circle(Vector2(cx, 80.0), 17.0, Color("120f0d"))
+    draw_arc(Vector2(cx, 80.0), 16.0, 0.0, TAU, 28, GOLD, 2.0)
+    draw_arc(Vector2(cx, 80.0), 12.5, 0.0, TAU, 24, Color(0.55, 0.42, 0.22, 0.8), 1.0)
     for i in 8:
         var a := TAU * float(i) / 8.0 + time * 0.12
-        draw_circle(Vector2(cx, 80.0) + Vector2(cos(a), sin(a)) * 16.2, 1.1, Color(1.0, 0.86, 0.52, 0.85))
+        draw_circle(Vector2(cx, 80.0) + Vector2(cos(a), sin(a)) * 14.2, 1.0, Color(1.0, 0.86, 0.52, 0.85))
     draw_colored_polygon(PackedVector2Array([
-        Vector2(cx, 71.0), Vector2(cx + 5.5, 80.0), Vector2(cx + 4.0, 87.0),
-        Vector2(cx - 4.0, 87.0), Vector2(cx - 5.5, 80.0),
+        Vector2(cx, 72.0), Vector2(cx + 5.0, 80.0), Vector2(cx + 3.5, 86.0),
+        Vector2(cx - 3.5, 86.0), Vector2(cx - 5.0, 80.0),
     ]), Color(0.94, 0.58, 0.24, 0.95))
     draw_colored_polygon(PackedVector2Array([
-        Vector2(cx, 77.0), Vector2(cx + 2.5, 83.0), Vector2(cx, 86.0), Vector2(cx - 2.5, 83.0),
+        Vector2(cx, 77.0), Vector2(cx + 2.2, 82.5), Vector2(cx, 85.0), Vector2(cx - 2.2, 82.5),
     ]), Color(1.0, 0.90, 0.62, 0.95))
-    draw_circle(Vector2(cx, 80.0), 34.0, Color(GOLD.r, GOLD.g, GOLD.b, glow))
+    draw_circle(Vector2(cx, 80.0), 30.0, Color(GOLD.r, GOLD.g, GOLD.b, glow))
 
-    # 整面窗的内透光
+    # 整面窗的内透光与斜落光柱
     draw_colored_polygon(inner, Color(1.0, 0.78, 0.42, 0.08 + 0.05 * pulse + 0.03 * lv + 0.25 * flash))
-
-    # 从彩窗斜落的光柱
     draw_colored_polygon(PackedVector2Array([
-        Vector2(cx - 36.0, 113.0), Vector2(cx + 36.0, 113.0), Vector2(cx + 86.0, FLOOR_Y), Vector2(cx - 12.0, FLOOR_Y),
+        Vector2(cx - 30.0, 113.0), Vector2(cx + 30.0, 113.0), Vector2(cx + 62.0, FLOOR_Y), Vector2(cx - 12.0, FLOOR_Y),
     ]), Color(1.0, 0.82, 0.5, 0.035 + 0.02 * pulse + 0.01 * lv + 0.08 * flash))
 
 
 func _draw_banners() -> void:
-    _draw_banner(82.0, 26.0, 16.0, 52.0, 0.0)
-    _draw_banner(262.0, 26.0, 16.0, 52.0, 1.7)
+    _draw_banner(258.0, 26.0, 16.0, 50.0, 0.0)
+    _draw_banner(306.0, 26.0, 16.0, 50.0, 1.7)
 
 
 func _draw_banner(x: float, y: float, w: float, h: float, phase: float) -> void:
     var sway := sin(time * 1.1 + phase) * 1.0
-    # 横杆
     draw_rect(Rect2(x - 3.0, y - 2.0, w + 6.0, 2.0), Color("8a6a3a"))
     draw_circle(Vector2(x - 3.0, y - 1.0), 1.4, GOLD)
     draw_circle(Vector2(x + w + 3.0, y - 1.0), 1.4, GOLD)
-    # 旗面（燕尾）
     draw_colored_polygon(PackedVector2Array([
         Vector2(x, y), Vector2(x + w, y), Vector2(x + w, y + h),
         Vector2(x + w * 0.5 + sway, y + h - 7.0), Vector2(x, y + h),
@@ -213,7 +239,6 @@ func _draw_banner(x: float, y: float, w: float, h: float, phase: float) -> void:
     ]), Color("3a100e"))
     draw_rect(Rect2(x + 1.0, y + 1.0, 1.0, h - 3.0), Color(GOLD.r, GOLD.g, GOLD.b, 0.65))
     draw_rect(Rect2(x + w - 2.0, y + 1.0, 1.0, h - 3.0), Color(GOLD.r, GOLD.g, GOLD.b, 0.5))
-    # 徽记
     var cx := x + w * 0.5
     draw_arc(Vector2(cx, y + 17.0), 5.0, 0.0, TAU, 14, Color(GOLD.r, GOLD.g, GOLD.b, 0.85), 1.4)
     draw_colored_polygon(PackedVector2Array([
@@ -229,7 +254,6 @@ func _draw_hanging_lamp(x: float, chain_bottom: float, lamp_y: float) -> void:
         draw_rect(Rect2(x - 1.5, cy, 3.0, 2.0), Color("5a4a36"))
         cy += 6.0
     var flick := sin(time * 6.3 + x) * 1.0
-    # 吊灯
     draw_colored_polygon(PackedVector2Array([
         Vector2(x - 6.0, lamp_y), Vector2(x + 6.0, lamp_y), Vector2(x + 4.0, lamp_y + 6.0), Vector2(x - 4.0, lamp_y + 6.0),
     ]), Color("4a3a28"))
@@ -237,7 +261,6 @@ func _draw_hanging_lamp(x: float, chain_bottom: float, lamp_y: float) -> void:
     draw_colored_polygon(PackedVector2Array([
         Vector2(x - 3.0, lamp_y - 1.0), Vector2(x + 3.0, lamp_y - 1.0), Vector2(x, lamp_y - 5.0),
     ]), Color("6a563c"))
-    # 火苗与光晕
     draw_circle(Vector2(x, lamp_y + 8.0), 17.0 + flick, Color(1.0, 0.72, 0.32, 0.08))
     draw_colored_polygon(PackedVector2Array([
         Vector2(x - 2.0, lamp_y + 8.0), Vector2(x + 2.0, lamp_y + 8.0), Vector2(x + flick * 0.6, lamp_y + 2.0),
@@ -251,15 +274,12 @@ func _draw_door() -> void:
     var cx := DOOR_X
     var near := 1.0 if near_id == "gate" else 0.0
     var pulse := 0.5 + 0.5 * sin(time * 2.4)
-    # 石门框
     draw_colored_polygon(_arch_points(cx, 22.0, 128.0, FLOOR_Y, 16.0, 8), Color("1f1814"))
     draw_colored_polygon(_arch_points(cx, 19.5, 131.0, FLOOR_Y, 15.0, 8), Color("3e3024"))
-    # 门扇
     draw_colored_polygon(_arch_points(cx, 15.5, 134.5, FLOOR_Y, 13.0, 8), Color("170f0b"))
     draw_rect(Rect2(cx - 15.0, 150.0, 14.0, FLOOR_Y - 150.0), Color("3f2b1d"))
     draw_rect(Rect2(cx + 1.0, 150.0, 14.0, FLOOR_Y - 150.0), Color("3f2b1d"))
     draw_colored_polygon(_arch_points(cx, 15.0, 136.0, 156.0, 12.0, 8), Color("34241a"))
-    # 门板竖纹与横档
     for i in 3:
         draw_rect(Rect2(cx - 12.0 + i * 4.5, 153.0, 1.0, FLOOR_Y - 155.0), Color(0.12, 0.08, 0.06, 0.75))
         draw_rect(Rect2(cx + 3.5 + i * 4.5, 153.0, 1.0, FLOOR_Y - 155.0), Color(0.12, 0.08, 0.06, 0.75))
@@ -267,18 +287,14 @@ func _draw_door() -> void:
     draw_rect(Rect2(cx + 1.0, 172.0, 14.0, 2.0), Color("2a1c13"))
     draw_rect(Rect2(cx - 15.0, 200.0, 14.0, 2.0), Color("2a1c13"))
     draw_rect(Rect2(cx + 1.0, 200.0, 14.0, 2.0), Color("2a1c13"))
-    # 中缝与门脚漏出的光
     var leak := 0.30 + 0.22 * pulse + 0.40 * near
     draw_rect(Rect2(cx - 1.0, 142.0, 2.0, FLOOR_Y - 145.0), Color(1.0, 0.78, 0.36, 0.20 + 0.35 * leak))
     draw_rect(Rect2(cx - 15.0, FLOOR_Y - 3.0, 30.0, 3.0), Color(1.0, 0.82, 0.42, 0.25 + 0.45 * leak))
-    # 门环
     draw_arc(Vector2(cx - 4.0, 182.0), 3.0, 0.0, TAU, 10, Color("c9a24a"), 1.2)
     draw_arc(Vector2(cx + 4.0, 182.0), 3.0, 0.0, TAU, 10, Color("c9a24a"), 1.2)
-    # 门槛
     draw_rect(Rect2(cx - 24.0, FLOOR_Y - 1.0, 48.0, 5.0), Color("4a3c2e"))
     draw_rect(Rect2(cx - 24.0, FLOOR_Y - 1.0, 48.0, 1.0), Color(0.66, 0.55, 0.4, 0.6))
 
-    # 门顶小圆窗
     draw_circle(Vector2(cx, 90.0), 15.0, Color("0a0807"))
     draw_circle(Vector2(cx, 90.0), 13.0, Color("2e261f"))
     draw_circle(Vector2(cx, 90.0), 10.0, Color("5a2420"))
@@ -286,10 +302,8 @@ func _draw_door() -> void:
     draw_rect(Rect2(cx - 1.0, 80.0, 2.0, 20.0), Color("0c0a09"))
     draw_circle(Vector2(cx, 90.0), 10.0, Color(1.0, 0.7, 0.35, 0.10 + 0.06 * pulse))
 
-    # 两侧壁灯
     _draw_sconce(cx - 27.0, 158.0)
     _draw_sconce(cx + 27.0, 158.0)
-    # 门与门框的暖光（凑近更亮）
     draw_circle(Vector2(cx, 188.0), 36.0, Color(1.0, 0.74, 0.34, 0.04 + 0.05 * pulse + 0.10 * near))
 
 
@@ -305,7 +319,7 @@ func _draw_sconce(x: float, y: float) -> void:
     draw_circle(Vector2(x, y - 8.0), 1.3, Color(1.0, 0.93, 0.72))
 
 
-# ---------------------------------------------------------------- 地面
+# ---------------------------------------------------------------- 地面与醒来痕迹
 
 func _draw_floor() -> void:
     draw_rect(Rect2(0.0, FLOOR_Y, W, H - FLOOR_Y), Color("1f1612"))
@@ -319,27 +333,46 @@ func _draw_floor() -> void:
         draw_rect(Rect2(x + 22.0, FLOOR_Y + 14.0, 1.0, 12.0), Color(0.05, 0.04, 0.03, 0.4))
         draw_rect(Rect2(x - 8.0, FLOOR_Y + 26.0, 1.0, 14.0), Color(0.05, 0.04, 0.03, 0.4))
 
-    # 红毯：从祭坛前一直铺到朝圣之门
-    var rx := 132.0
+    # 红毯：从醒来点右侧铺到朝圣之门
+    var rx := 184.0
+    var rw := 292.0
     var ry := FLOOR_Y + 3.0
-    draw_rect(Rect2(rx, ry, 344.0, 13.0), Color("3c1714"))
-    draw_rect(Rect2(rx, ry, 344.0, 1.0), Color(0.78, 0.58, 0.28, 0.55))
-    draw_rect(Rect2(rx, ry + 12.0, 344.0, 1.0), Color(0.78, 0.58, 0.28, 0.45))
-    draw_rect(Rect2(rx + 4.0, ry + 2.5, 336.0, 1.0), Color(0.55, 0.22, 0.16, 0.6))
-    draw_rect(Rect2(rx + 4.0, ry + 9.5, 336.0, 1.0), Color(0.55, 0.22, 0.16, 0.6))
-    var x := 146.0
-    while x < 468.0:
+    draw_rect(Rect2(rx, ry, rw, 13.0), Color("3c1714"))
+    draw_rect(Rect2(rx, ry, rw, 1.0), Color(0.78, 0.58, 0.28, 0.55))
+    draw_rect(Rect2(rx, ry + 12.0, rw, 1.0), Color(0.78, 0.58, 0.28, 0.45))
+    draw_rect(Rect2(rx + 4.0, ry + 2.5, rw - 8.0, 1.0), Color(0.55, 0.22, 0.16, 0.6))
+    draw_rect(Rect2(rx + 4.0, ry + 9.5, rw - 8.0, 1.0), Color(0.55, 0.22, 0.16, 0.6))
+    var x := rx + 14.0
+    while x < rx + rw - 10.0:
         draw_colored_polygon(PackedVector2Array([
             Vector2(x, ry + 6.5), Vector2(x + 4.0, ry + 3.5), Vector2(x + 8.0, ry + 6.5),
             Vector2(x + 4.0, ry + 9.5),
         ]), Color(0.78, 0.58, 0.28, 0.30))
         x += 22.0
-    # 红毯两端的金边
     draw_rect(Rect2(rx - 2.0, ry - 1.0, 2.0, 15.0), Color(0.75, 0.56, 0.28, 0.5))
-    draw_rect(Rect2(rx + 344.0, ry - 1.0, 2.0, 15.0), Color(0.75, 0.56, 0.28, 0.5))
+    draw_rect(Rect2(rx + rw, ry - 1.0, 2.0, 15.0), Color(0.75, 0.56, 0.28, 0.5))
 
 
-# ---------------------------------------------------------------- 中央祭坛与香炉
+func _draw_wake_traces() -> void:
+    ## 老僧与祭坛底座旁的醒来点：地面少量蜡渍与线头细节。
+    var wx := WAKE_X
+    var y := FLOOR_Y + 2.0
+    # 淡米黄冷却蜡渍
+    _ellipse(Vector2(wx - 7.0, y + 3.0), 6.5, 2.2, Color(0.84, 0.78, 0.63, 0.42))
+    _ellipse(Vector2(wx + 6.0, y + 6.0), 4.5, 1.7, Color(0.80, 0.74, 0.58, 0.36))
+    _ellipse(Vector2(wx + 1.0, y + 2.0), 3.0, 1.2, Color(0.90, 0.85, 0.70, 0.45))
+    draw_rect(Rect2(wx - 13.0, y + 5.0, 2.0, 1.0), Color(0.82, 0.76, 0.60, 0.38))
+    # 剪断的缝合线头（深红与黑线）
+    draw_polyline(PackedVector2Array([
+        Vector2(wx - 4.0, y + 7.0), Vector2(wx - 1.0, y + 5.5), Vector2(wx + 2.0, y + 8.0),
+    ]), Color(0.56, 0.16, 0.14, 0.78), 1.0)
+    draw_polyline(PackedVector2Array([
+        Vector2(wx + 8.0, y + 3.0), Vector2(wx + 11.5, y + 4.5), Vector2(wx + 13.0, y + 3.0),
+    ]), Color(0.10, 0.08, 0.08, 0.85), 1.0)
+    draw_line(Vector2(wx - 10.0, y + 2.0), Vector2(wx - 8.0, y + 4.5), Color(0.45, 0.14, 0.12, 0.70), 1.0)
+
+
+# ---------------------------------------------------------------- 左侧：祭坛底座与焊坛老僧
 
 func _draw_altar() -> void:
     var cx := ALTAR_X
@@ -348,29 +381,40 @@ func _draw_altar() -> void:
     var flash := clampf(buy_flash / 0.6, 0.0, 1.0)
     var base_y := FLOOR_Y - 8.0
 
-    # 台阶
-    draw_rect(Rect2(cx - 46.0, FLOOR_Y - 4.0, 92.0, 6.0), Color("2e2620"))
-    draw_rect(Rect2(cx - 46.0, FLOOR_Y - 4.0, 92.0, 1.0), Color(0.45, 0.37, 0.29, 0.55))
-    draw_rect(Rect2(cx - 38.0, base_y, 76.0, 4.0), Color("3a3029"))
-    draw_rect(Rect2(cx - 38.0, base_y, 76.0, 1.0), Color(0.52, 0.43, 0.33, 0.6))
+    # 连体石座与铁焊延伸座（向左一直包到焊坛老僧脚下，体现“焊在底座上”）
+    draw_rect(Rect2(PRIEST_X - 18.0, FLOOR_Y - 5.0, (cx + 34.0) - (PRIEST_X - 18.0), 7.0), Color("28211c"))
+    draw_rect(Rect2(PRIEST_X - 18.0, FLOOR_Y - 5.0, (cx + 34.0) - (PRIEST_X - 18.0), 1.0), Color(0.45, 0.37, 0.29, 0.55))
+    # 焊接铁板与铆钉（把老僧和祭坛底座焊成一个整体）
+    draw_rect(Rect2(PRIEST_X - 14.0, base_y - 4.0, 36.0, 8.0), Color("302a26"))
+    draw_rect(Rect2(PRIEST_X - 14.0, base_y - 4.0, 36.0, 1.0), Color(0.52, 0.44, 0.36, 0.6))
+    for rx in [PRIEST_X - 10.0, PRIEST_X - 2.0, PRIEST_X + 6.0, PRIEST_X + 14.0]:
+        draw_rect(Rect2(rx, base_y - 2.0, 2.0, 2.0), Color("645646"))
+    # 焊缝与输油管线
+    draw_line(Vector2(PRIEST_X + 12.0, base_y - 20.0), Vector2(cx - 24.0, base_y - 12.0), Color("1f1b19"), 2.5)
+    draw_line(Vector2(PRIEST_X + 10.0, base_y - 10.0), Vector2(cx - 24.0, base_y - 6.0), Color("3c2f24"), 2.0)
+    draw_line(Vector2(PRIEST_X + 18.0, base_y - 4.0), Vector2(cx - 26.0, base_y - 4.0), Color(0.76, 0.42, 0.18, 0.55), 1.2)
+
+    # 祭坛台阶
+    draw_rect(Rect2(cx - 32.0, base_y, 64.0, 4.0), Color("3a3029"))
+    draw_rect(Rect2(cx - 32.0, base_y, 64.0, 1.0), Color(0.52, 0.43, 0.33, 0.6))
 
     # 台身与雕板
-    draw_rect(Rect2(cx - 30.0, base_y - 26.0, 60.0, 26.0), Color("3f362d"))
-    draw_rect(Rect2(cx - 30.0, base_y - 26.0, 60.0, 2.0), Color("564a3c"))
-    draw_rect(Rect2(cx - 30.0, base_y - 2.0, 60.0, 2.0), Color("2a231e"))
-    for px in [cx - 25.0, cx + 9.0]:
-        draw_rect(Rect2(px, base_y - 21.0, 16.0, 15.0), Color(0.2, 0.16, 0.13, 0.9))
-        draw_rect(Rect2(px, base_y - 21.0, 16.0, 15.0), Color(0.55, 0.45, 0.32, 0.35), false, 1.0)
+    draw_rect(Rect2(cx - 26.0, base_y - 26.0, 52.0, 26.0), Color("3f362d"))
+    draw_rect(Rect2(cx - 26.0, base_y - 26.0, 52.0, 2.0), Color("564a3c"))
+    draw_rect(Rect2(cx - 26.0, base_y - 2.0, 52.0, 2.0), Color("2a231e"))
+    for px in [cx - 22.0, cx + 8.0]:
+        draw_rect(Rect2(px, base_y - 21.0, 14.0, 15.0), Color(0.2, 0.16, 0.13, 0.9))
+        draw_rect(Rect2(px, base_y - 21.0, 14.0, 15.0), Color(0.55, 0.45, 0.32, 0.35), false, 1.0)
     # 台面
-    draw_rect(Rect2(cx - 36.0, base_y - 31.0, 72.0, 6.0), Color("5e5244"))
-    draw_rect(Rect2(cx - 36.0, base_y - 31.0, 72.0, 1.0), Color("7d6f5b"))
-    draw_rect(Rect2(cx - 36.0, base_y - 26.0, 72.0, 1.0), Color("241d18"))
+    draw_rect(Rect2(cx - 30.0, base_y - 31.0, 60.0, 6.0), Color("5e5244"))
+    draw_rect(Rect2(cx - 30.0, base_y - 31.0, 60.0, 1.0), Color("7d6f5b"))
+    draw_rect(Rect2(cx - 30.0, base_y - 26.0, 60.0, 1.0), Color("241d18"))
 
     # 祭布：坛位越高垂得越长
     var cloth_h := 22.0 + minf(float(lv), 6.0) * 1.5
-    draw_rect(Rect2(cx - 9.0, base_y - 26.0, 18.0, cloth_h), Color("6d221c"))
-    draw_rect(Rect2(cx - 9.0, base_y - 26.0, 2.0, cloth_h), Color("c9a24a"))
-    draw_rect(Rect2(cx + 7.0, base_y - 26.0, 2.0, cloth_h), Color("c9a24a"))
+    draw_rect(Rect2(cx - 8.0, base_y - 26.0, 16.0, cloth_h), Color("6d221c"))
+    draw_rect(Rect2(cx - 8.0, base_y - 26.0, 2.0, cloth_h), Color("c9a24a"))
+    draw_rect(Rect2(cx + 6.0, base_y - 26.0, 2.0, cloth_h), Color("c9a24a"))
     draw_rect(Rect2(cx - 1.0, base_y - 16.0, 2.0, 10.0), Color(0.95, 0.82, 0.45, 0.85))
     draw_rect(Rect2(cx - 4.0, base_y - 13.0, 8.0, 2.0), Color(0.95, 0.82, 0.45, 0.85))
 
@@ -390,10 +434,8 @@ func _draw_altar() -> void:
     draw_arc(Vector2(cx - 13.0, bowl_y + 2.0), 3.2, -PI * 0.5, PI * 0.6, 8, Color("c9a24a"), 1.6)
     draw_arc(Vector2(cx + 13.0, bowl_y + 2.0), 3.2, PI * 0.4, PI * 1.5, 8, Color("c9a24a"), 1.6)
     if lv >= 2:
-        # 炉身上的第二道金箍：坛位 ≥ 2 才出现
         draw_rect(Rect2(cx - 10.0, bowl_y + 5.0, 20.0, 1.5), Color(0.92, 0.76, 0.4, 0.8))
     if lv >= 4:
-        # 炉耳上的小金环
         draw_circle(Vector2(cx - 10.0, bowl_y + 12.0), 1.5, GOLD)
         draw_circle(Vector2(cx + 10.0, bowl_y + 12.0), 1.5, GOLD)
 
@@ -409,7 +451,7 @@ func _draw_altar() -> void:
     ]), Color(1.0, 0.9, 0.6, 0.95))
 
     # 蜡烛：随坛位点亮更多
-    var candle_xs: Array[float] = [cx - 27.0, cx + 27.0, cx - 32.0, cx + 32.0, cx - 22.0, cx + 22.0, cx - 35.0, cx + 35.0]
+    var candle_xs: Array[float] = [cx - 22.0, cx + 22.0, cx - 26.0, cx + 26.0, cx - 18.0, cx + 18.0]
     var lit := clampi(2 + lv, 2, candle_xs.size())
     for i in candle_xs.size():
         var px := candle_xs[i]
@@ -426,34 +468,97 @@ func _draw_altar() -> void:
     # 坛位 ≥ 3：香炉背后浮起一圈淡金弧光
     if lv >= 3:
         var halo := clampf(float(lv - 2) / 6.0, 0.0, 1.0)
-        draw_arc(Vector2(cx, base_y - 44.0), 26.0, PI * 1.08, PI * 1.92, 20, Color(GOLD.r, GOLD.g, GOLD.b, 0.20 + 0.35 * halo + 0.10 * pulse), 1.5)
-        draw_arc(Vector2(cx, base_y - 44.0), 31.0, PI * 1.16, PI * 1.84, 20, Color(GOLD.r, GOLD.g, GOLD.b, 0.10 + 0.20 * halo), 1.0)
+        draw_arc(Vector2(cx, base_y - 44.0), 24.0, PI * 1.08, PI * 1.92, 20, Color(GOLD.r, GOLD.g, GOLD.b, 0.20 + 0.35 * halo + 0.10 * pulse), 1.5)
+        draw_arc(Vector2(cx, base_y - 44.0), 29.0, PI * 1.16, PI * 1.84, 20, Color(GOLD.r, GOLD.g, GOLD.b, 0.10 + 0.20 * halo), 1.0)
 
-    # 左侧烛台（右侧留给影子）
-    var sxp := cx - 54.0
-    draw_rect(Rect2(sxp - 6.0, FLOOR_Y - 3.0, 12.0, 3.0), Color("3a3028"))
-    draw_rect(Rect2(sxp - 1.0, FLOOR_Y - 48.0, 2.0, 45.0), Color("6a563c"))
-    draw_rect(Rect2(sxp - 5.0, FLOOR_Y - 48.0, 10.0, 2.0), Color("8a6a3a"))
-    draw_rect(Rect2(sxp - 1.5, FLOOR_Y - 55.0, 3.0, 7.0), Color("cfc6b6"))
-    var cfy := FLOOR_Y - 56.0
-    draw_circle(Vector2(sxp, cfy - 1.0), 11.0, Color(1.0, 0.72, 0.32, 0.10 + 0.04 * pulse))
+
+func _draw_priest() -> void:
+    ## 焊坛老僧：半截身子焊在祭坛左侧铁座上，缠着输油管与念经磁带。
+    var bob := 0.8 if sin(time * 1.2) > 0.6 else 0.0
+    var breath := sin(time * 1.5) * 0.6
+    draw_set_transform(Vector2(PRIEST_X, FLOOR_Y - 10.0), 0.0, Vector2.ONE)
+    # 焊接底座环箍（固定不动）
+    draw_rect(Rect2(-13.0, -4.0, 26.0, 8.0), Color("3c342e"))
+    draw_rect(Rect2(-13.0, -4.0, 26.0, 1.0), Color("706252"))
+    draw_rect(Rect2(-11.0, 2.0, 22.0, 2.0), Color("1f1916"))
+    draw_set_transform(Vector2(PRIEST_X, FLOOR_Y - 10.0 - bob), 0.0, Vector2.ONE)
+
+    # 上半身僧袍（嵌进焊座）
     draw_colored_polygon(PackedVector2Array([
-        Vector2(sxp - 1.6, cfy + 1.0), Vector2(sxp + 1.6, cfy + 1.0), Vector2(sxp + sin(time * 7.0 + 2.0) * 0.6, cfy - 4.0),
-    ]), Color(1.0, 0.76, 0.34, 0.95))
-    draw_circle(Vector2(sxp, cfy), 1.4, Color("ffe9a8"))
+        Vector2(-12.0, 0.0), Vector2(12.0, 0.0), Vector2(10.0 + breath * 0.3, -36.0),
+        Vector2(7.0, -45.0), Vector2(-7.0, -45.0), Vector2(-10.0 - breath * 0.3, -36.0),
+    ]), Color("5c2a25"))
+    draw_colored_polygon(PackedVector2Array([
+        Vector2(-4.0, 0.0), Vector2(4.0, 0.0), Vector2(3.5, -36.0), Vector2(0.0, -41.0), Vector2(-3.5, -36.0),
+    ]), Color("7e3a30"))
+    # 圣带与缠绕的黑色磁带/油管
+    draw_rect(Rect2(-8.0, -45.0, 16.0, 3.0), Color("c9a24a"))
+    draw_rect(Rect2(1.0, -42.0, 3.0, 38.0), Color(0.79, 0.64, 0.29, 0.65))
+    draw_line(Vector2(-10.0, -28.0), Vector2(10.0, -18.0), Color("1d1a18"), 2.0)
+    draw_line(Vector2(-9.0, -14.0), Vector2(11.0, -8.0), Color("2c2620"), 1.6)
+    # 双臂
+    draw_line(Vector2(-9.0, -38.0), Vector2(-14.0, -26.0), Color("5c2a25"), 4.0)
+    draw_line(Vector2(-14.0, -26.0), Vector2(-9.0, -20.0), Color("5c2a25"), 4.0)
+    draw_circle(Vector2(-8.5, -19.0), 2.2, Color("e0c4a0"))
+    draw_line(Vector2(9.0, -38.0), Vector2(14.0, -24.0), Color("5c2a25"), 4.0)
+    draw_circle(Vector2(14.5, -23.0), 2.2, Color("e0c4a0"))
+    # 牧杖 + 提灯
+    draw_line(Vector2(16.0, -62.0), Vector2(15.0, 2.0), Color("8a6a3a"), 2.4)
+    draw_line(Vector2(16.0, -62.0), Vector2(15.0, 2.0), Color("b08a4f"), 1.0)
+    draw_arc(Vector2(10.0, -62.0), 6.0, -PI * 0.2, PI * 0.95, 8, Color("8a6a3a"), 2.0)
+    draw_rect(Rect2(5.0, -58.0, 1.2, 6.0), Color("c9a24a"))
+    var lantern_glow := 0.5 + 0.5 * sin(time * 3.1)
+    draw_circle(Vector2(5.0, -47.0), 14.0 + lantern_glow * 2.0, Color(1.0, 0.74, 0.34, 0.09 + 0.04 * lantern_glow))
+    draw_rect(Rect2(1.0, -52.0, 8.0, 10.0), Color("c9a24a"))
+    draw_rect(Rect2(2.2, -50.8, 5.6, 7.6), Color(0.96, 0.78, 0.38, 0.92))
+    draw_circle(Vector2(5.0, -47.0), 2.0, Color(1.0, 0.95, 0.75))
+    draw_rect(Rect2(0.0, -53.5, 10.0, 1.8), Color("8a6a34"))
+    draw_rect(Rect2(2.0, -42.0, 6.0, 1.2), Color("8a6a34"))
+    # 兜帽、脸与长须
+    draw_circle(Vector2(-1.0, -58.0), 10.0, Color("3e211e"))
+    draw_colored_polygon(PackedVector2Array([
+        Vector2(-8.0, -63.0), Vector2(-2.0, -76.0), Vector2(5.0, -64.0),
+    ]), Color("3e211e"))
+    draw_colored_polygon(PackedVector2Array([
+        Vector2(-6.0, -64.0), Vector2(-2.0, -73.0), Vector2(3.0, -64.0),
+    ]), Color("4c2a26"))
+    _ellipse(Vector2(1.0, -57.5), 5.4, 6.4, Color("17100e"))
+    draw_rect(Rect2(-1.5, -58.5, 1.6, 1.6), Color(0.96, 0.82, 0.48, 0.95))
+    draw_rect(Rect2(2.5, -58.5, 1.6, 1.6), Color(0.96, 0.82, 0.48, 0.95))
+    draw_rect(Rect2(-3.5, -65.0, 9.0, 1.5), Color(0.79, 0.64, 0.29, 0.85))
+    draw_colored_polygon(PackedVector2Array([
+        Vector2(-3.0, -52.0), Vector2(5.0, -52.0), Vector2(4.0, -43.0), Vector2(1.0, -36.0), Vector2(-2.0, -43.0),
+    ]), Color("c9bfae"))
+    draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
 
-# ---------------------------------------------------------------- 祭坛后的影子
+# ---------------------------------------------------------------- 中偏左（电缆阴影）：废片
 
 func _draw_shadow() -> void:
     var cx := SHADOW_X
+    # 独立电缆阴影与垂落电缆束
+    _ellipse(Vector2(cx, 178.0), 26.0, 42.0, Color(0.015, 0.014, 0.02, 0.46))
+    for i in 5:
+        var bx := cx - 18.0 + float(i) * 9.0
+        var sag := 10.0 + float(i % 3) * 7.0
+        var end_y := 146.0 + float((i * 19) % 42)
+        var pts := PackedVector2Array([
+            Vector2(bx, 7.0),
+            Vector2(bx - 3.0 + float(i % 2) * 6.0, end_y * 0.55),
+            Vector2(bx + sin(time * 0.7 + float(i)) * 1.2, end_y + sag * 0.2),
+        ])
+        draw_polyline(pts, Color(0.06, 0.06, 0.07, 0.92), 2.0 if i % 2 == 0 else 1.2)
+        draw_polyline(pts, Color(0.24, 0.26, 0.28, 0.25), 1.0)
+    # 电缆横挂弧线
+    draw_arc(Vector2(cx, 118.0), 24.0, 0.15 * PI, 0.85 * PI, 12, Color(0.05, 0.05, 0.06, 0.85), 1.8)
+    draw_arc(Vector2(cx + 4.0, 128.0), 20.0, 0.18 * PI, 0.82 * PI, 12, Color(0.08, 0.09, 0.10, 0.75), 1.2)
+
+    # 废片轮廓
     var attention := 1.0 if near_id == "shadow" else 0.0
-    var a := 0.36 + 0.07 * sin(time * 1.6 + 0.5) + 0.14 * shadow_attention + 0.10 * attention
+    var a := 0.42 + 0.07 * sin(time * 1.6 + 0.5) + 0.14 * shadow_attention + 0.10 * attention
     var ink := Color(0.02, 0.015, 0.022)
     var drift := sin(time * 0.8) * 1.2
-    # 头
     draw_circle(Vector2(cx + drift, 151.0), 9.0, Color(ink.r, ink.g, ink.b, a + 0.12))
-    # 身与下摆（几缕随风摆动的尖角）
     draw_colored_polygon(PackedVector2Array([
         Vector2(cx - 7.0, 156.0), Vector2(cx + 8.0, 156.0),
         Vector2(cx + 13.0 + sin(time * 1.1) * 1.5, 188.0), Vector2(cx + 16.0, 209.0),
@@ -461,7 +566,6 @@ func _draw_shadow() -> void:
         Vector2(cx - 9.0, 213.0), Vector2(cx - 14.0, 206.0),
         Vector2(cx - 12.0 + sin(time * 1.3) * 1.5, 186.0),
     ]), Color(ink.r, ink.g, ink.b, a))
-    # 两条触须
     draw_arc(Vector2(cx - 15.0, 176.0), 8.0 + sin(time * 1.7) * 1.5, PI * 0.4, PI * 1.5, 10, Color(ink.r, ink.g, ink.b, a * 0.8), 2.0)
     draw_arc(Vector2(cx + 18.0, 168.0), 7.0 + sin(time * 2.1) * 1.5, -PI * 0.5, PI * 0.6, 10, Color(ink.r, ink.g, ink.b, a * 0.8), 2.0)
     # 两点眼睛：一金一红
@@ -473,92 +577,29 @@ func _draw_shadow() -> void:
         draw_circle(Vector2(cx, 162.0), 24.0, Color(0.4, 0.25, 0.3, 0.06 * maxf(attention, shadow_attention)))
 
 
-# ---------------------------------------------------------------- 老祭司
-
-func _draw_priest() -> void:
-    var bob := 1.0 if sin(time * 1.2) > 0.6 else 0.0
-    var breath := sin(time * 1.5) * 0.8
-    draw_set_transform(Vector2(PRIEST_X, FLOOR_Y), 0.0, Vector2.ONE)
-    _ellipse(Vector2(0.0, 1.0), 20.0, 4.0, Color(0.0, 0.0, 0.0, 0.42))
-    draw_set_transform(Vector2(PRIEST_X, FLOOR_Y - bob), 0.0, Vector2.ONE)
-
-    # 长袍
-    draw_colored_polygon(PackedVector2Array([
-        Vector2(-15.0, 0.0), Vector2(15.0, 0.0), Vector2(11.0 + breath * 0.3, -44.0),
-        Vector2(7.0, -53.0), Vector2(-7.0, -53.0), Vector2(-11.0 - breath * 0.3, -44.0),
-    ]), Color("5c2a25"))
-    draw_colored_polygon(PackedVector2Array([
-        Vector2(-4.0, 0.0), Vector2(5.0, 0.0), Vector2(4.0, -44.0), Vector2(0.0, -49.0), Vector2(-4.0, -44.0),
-    ]), Color("7e3a30"))
-    draw_rect(Rect2(-15.0, -3.0, 30.0, 2.0), Color(0.79, 0.64, 0.29, 0.75))
-    # 圣带（金色竖带与肩饰）
-    draw_rect(Rect2(-8.0, -53.0, 16.0, 3.0), Color("c9a24a"))
-    draw_rect(Rect2(1.0, -50.0, 3.0, 44.0), Color(0.79, 0.64, 0.29, 0.65))
-    draw_rect(Rect2(0.0, -37.0, 5.0, 2.0), Color(0.95, 0.82, 0.45, 0.8))
-    draw_rect(Rect2(0.0, -24.0, 5.0, 2.0), Color(0.95, 0.82, 0.45, 0.8))
-    # 双臂
-    draw_line(Vector2(-9.0, -46.0), Vector2(-15.0, -34.0), Color("5c2a25"), 4.0)
-    draw_line(Vector2(-15.0, -34.0), Vector2(-10.0, -28.0), Color("5c2a25"), 4.0)
-    draw_circle(Vector2(-9.5, -27.0), 2.3, Color("e0c4a0"))
-    draw_line(Vector2(9.0, -46.0), Vector2(15.0, -31.0), Color("5c2a25"), 4.0)
-    draw_circle(Vector2(15.5, -30.0), 2.3, Color("e0c4a0"))
-    # 牧杖 + 提灯
-    draw_line(Vector2(18.0, -70.0), Vector2(17.0, 0.0), Color("8a6a3a"), 2.5)
-    draw_line(Vector2(18.0, -70.0), Vector2(17.0, 0.0), Color("b08a4f"), 1.0)
-    draw_arc(Vector2(12.0, -70.0), 6.0, -PI * 0.2, PI * 0.95, 8, Color("8a6a3a"), 2.0)
-    draw_rect(Rect2(7.0, -66.0, 1.2, 6.0), Color("c9a24a"))
-    var lantern_glow := 0.5 + 0.5 * sin(time * 3.1)
-    draw_circle(Vector2(7.0, -55.0), 15.0 + lantern_glow * 2.0, Color(1.0, 0.74, 0.34, 0.09 + 0.04 * lantern_glow))
-    draw_rect(Rect2(3.0, -60.0, 8.0, 10.0), Color("c9a24a"))
-    draw_rect(Rect2(4.2, -58.8, 5.6, 7.6), Color(0.96, 0.78, 0.38, 0.92))
-    draw_circle(Vector2(7.0, -55.0), 2.0, Color(1.0, 0.95, 0.75))
-    draw_rect(Rect2(2.0, -61.5, 10.0, 1.8), Color("8a6a34"))
-    draw_rect(Rect2(4.0, -50.0, 6.0, 1.2), Color("8a6a34"))
-    # 兜帽、脸与长须
-    draw_circle(Vector2(-1.0, -66.0), 10.0, Color("3e211e"))
-    draw_colored_polygon(PackedVector2Array([
-        Vector2(-8.0, -71.0), Vector2(-2.0, -84.0), Vector2(5.0, -72.0),
-    ]), Color("3e211e"))
-    draw_colored_polygon(PackedVector2Array([
-        Vector2(-6.0, -72.0), Vector2(-2.0, -81.0), Vector2(3.0, -72.0),
-    ]), Color("4c2a26"))
-    _ellipse(Vector2(1.0, -65.5), 5.4, 6.4, Color("17100e"))
-    draw_rect(Rect2(-1.5, -66.5, 1.6, 1.6), Color(0.96, 0.82, 0.48, 0.95))
-    draw_rect(Rect2(2.5, -66.5, 1.6, 1.6), Color(0.96, 0.82, 0.48, 0.95))
-    draw_rect(Rect2(-3.5, -73.0, 9.0, 1.5), Color(0.79, 0.64, 0.29, 0.85))
-    draw_colored_polygon(PackedVector2Array([
-        Vector2(-3.0, -60.0), Vector2(5.0, -60.0), Vector2(4.0, -51.0), Vector2(1.0, -44.0), Vector2(-2.0, -51.0),
-    ]), Color("c9bfae"))
-    draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
-
-
-# ---------------------------------------------------------------- 赎罪券小贩
+# ---------------------------------------------------------------- 右侧：灰市执事
 
 func _draw_vendor() -> void:
     var bob := 0.6 if sin(time * 1.7 + 0.8) > 0.55 else 0.0
     draw_set_transform(Vector2(VENDOR_X, FLOOR_Y), 0.0, Vector2.ONE)
     _ellipse(Vector2(0.0, 2.0), 42.0, 5.0, Color(0.0, 0.0, 0.0, 0.40))
 
-    # 两根立柱
     draw_rect(Rect2(-41.0, -104.0, 3.0, 104.0), Color("3a2a1f"))
     draw_rect(Rect2(38.0, -104.0, 3.0, 104.0), Color("3a2a1f"))
     draw_rect(Rect2(-41.0, -104.0, 1.0, 104.0), Color(0.55, 0.42, 0.28, 0.45))
 
-    # 小贩（站在柜台后）
     draw_set_transform(Vector2(VENDOR_X, FLOOR_Y - bob), 0.0, Vector2.ONE)
     draw_rect(Rect2(-11.0, -40.0, 22.0, 16.0), Color("2f3a3a"))
     draw_rect(Rect2(-9.0, -41.0, 18.0, 4.0), Color("8e2a21"))
     draw_line(Vector2(-9.0, -36.0), Vector2(-17.0, -35.0), Color("2f3a3a"), 3.5)
     draw_circle(Vector2(-18.0, -35.0), 2.2, Color("d8b98c"))
     draw_circle(Vector2(0.0, -46.0), 8.5, Color("d8b98c"))
-    # 脸：一高一低的眼、歪嘴笑
     draw_rect(Rect2(-4.5, -48.0, 2.4, 2.0), Color("241a14"))
     draw_rect(Rect2(1.8, -48.0, 2.4, 2.0), Color("241a14"))
     draw_line(Vector2(-4.5, -50.0), Vector2(-2.0, -50.8), Color("3a2a20"), 1.0)
     draw_line(Vector2(1.8, -50.8), Vector2(4.4, -50.0), Color("3a2a20"), 1.0)
     draw_rect(Rect2(-2.0, -43.0, 5.0, 1.2), Color("5a3a2a"))
     draw_rect(Rect2(2.5, -43.8, 1.5, 1.0), Color("5a3a2a"))
-    # 宽檐帽
     draw_rect(Rect2(-16.0, -54.5, 32.0, 3.5), Color("241b18"))
     draw_colored_polygon(PackedVector2Array([
         Vector2(-9.0, -54.0), Vector2(-7.0, -67.0), Vector2(8.0, -67.0), Vector2(10.0, -54.0),
@@ -567,7 +608,6 @@ func _draw_vendor() -> void:
     draw_rect(Rect2(-8.0, -63.0, 4.5, 4.5), Color("e8c15a"))
     draw_rect(Rect2(-7.0, -62.0, 2.5, 2.5), Color("a8241c"))
 
-    # 柜台
     draw_rect(Rect2(-39.0, -28.0, 78.0, 28.0), Color("4a3323"))
     draw_rect(Rect2(-39.0, -28.0, 78.0, 2.0), Color("2c1d14"))
     for px in [-30.0, -21.0, -3.0, 12.0, 21.0, 30.0]:
@@ -575,7 +615,6 @@ func _draw_vendor() -> void:
     draw_rect(Rect2(-43.0, -34.0, 86.0, 6.0), Color("6a4a30"))
     draw_rect(Rect2(-43.0, -34.0, 86.0, 1.0), Color("8a6544"))
     draw_rect(Rect2(-43.0, -28.0, 86.0, 1.0), Color("241811"))
-    # 柜台正面两片雕板与中央铜章
     for px in [-35.0, 7.0]:
         draw_rect(Rect2(px, -23.0, 28.0, 16.0), Color("3a271b"))
         draw_rect(Rect2(px, -23.0, 28.0, 16.0), Color(0.72, 0.52, 0.32, 0.35), false, 1.0)
@@ -583,7 +622,6 @@ func _draw_vendor() -> void:
     draw_circle(Vector2(0.0, -15.0), 3.0, Color("8e2a21"))
     draw_rect(Rect2(-1.0, -17.0, 2.0, 4.0), Color(0.96, 0.86, 0.55, 0.9))
 
-    # 柜台上的货：赎罪券（金票堆）、账本、蜡烛
     draw_rect(Rect2(-33.0, -39.0, 15.0, 5.0), Color("7a2a22"))
     draw_rect(Rect2(-33.0, -39.0, 15.0, 1.0), Color("c9a24a"))
     draw_rect(Rect2(-33.0, -34.0, 15.0, 1.0), Color("2a1a14"))
@@ -598,7 +636,6 @@ func _draw_vendor() -> void:
     draw_circle(Vector2(4.3, -47.0), 1.5, Color("ffe9a8"))
     draw_rect(Rect2(-20.0, -36.5, 9.0, 1.2), Color(0.8, 0.62, 0.32, 0.5))
 
-    # 遮阳棚：顶框、条纹垂帘、金饰
     draw_rect(Rect2(-45.0, -104.0, 90.0, 5.0), Color("3a2a1f"))
     draw_rect(Rect2(-45.0, -104.0, 90.0, 1.0), Color(0.55, 0.42, 0.28, 0.5))
     var stripes := 8
@@ -617,7 +654,6 @@ func _draw_vendor() -> void:
     draw_circle(Vector2(0.0, -106.0), 3.0, Color("c9a24a"))
     draw_circle(Vector2(0.0, -106.0), 1.2, Color("ffe9a8"))
 
-    # 垂挂的小招牌
     draw_rect(Rect2(-12.0, -84.0, 1.0, 5.0), Color("3a2a1f"))
     draw_rect(Rect2(11.0, -84.0, 1.0, 5.0), Color("3a2a1f"))
     draw_rect(Rect2(-20.0, -80.0, 40.0, 12.0), Color("2c1f17"))
@@ -653,7 +689,6 @@ func _draw_motes() -> void:
 # ---------------------------------------------------------------- 绘图小工具
 
 func _arch_points(cx: float, half_w: float, top: float, bottom: float, shoulder_drop: float, steps: int = 6) -> PackedVector2Array:
-    ## 尖拱轮廓：两侧直墙到 shoulder 高度后收成尖顶。
     var shoulder := top + shoulder_drop
     var pts := PackedVector2Array()
     pts.append(Vector2(cx - half_w, bottom))

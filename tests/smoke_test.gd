@@ -143,6 +143,14 @@ func _run() -> void:
     var endings_before: Array = GameState.endings_seen.duplicate()
     var upgrades_before: Dictionary = GameState.upgrades.duplicate(true)
     var blessing_before := GameState.blessing_id
+    var deaths_before := GameState.deaths_total
+    var last_room_before := GameState.last_run_room
+    var last_prev_room_before := GameState.last_run_prev_room
+    var last_time_before := GameState.last_run_time_sec
+    var last_offering_before := GameState.last_run_offering
+    var last_result_before := GameState.last_run_result
+    var last_devout_before := GameState.last_run_devout
+    var last_defiant_before := GameState.last_run_defiant
     GameState.left_through_door = false
     GameState.meta_offering = 0
     GameState.altar_level = 0
@@ -150,8 +158,15 @@ func _run() -> void:
     GameState.endings_seen = []
     GameState.upgrades = {}
     GameState.blessing_id = ""
-    GameState.last_run_kind = ""
+    GameState.deaths_total = 0
+    GameState.last_run_room = 0
+    GameState.last_run_prev_room = 0
+    GameState.last_run_time_sec = 0.0
     GameState.last_run_offering = 0
+    GameState.last_run_result = ""
+    GameState.last_run_devout = 0
+    GameState.last_run_defiant = 0
+    GameState.last_run_kind = ""
 
     # ---------- 输入映射 ----------
     for action in ["move_left", "move_right", "jump", "dash", "attack", "guard", "skill", "switch_face", "interact", "toggle_bots", "restart"]:
@@ -1195,6 +1210,7 @@ func _run() -> void:
         legacy_file.close()
     GameState.load_meta()
     _check(GameState.meta_offering == 7 and GameState.altar_level == 2 and GameState.left_through_door, "旧存档 meta_incense 兼容读入为祭品")
+    _check(GameState.deaths_total == 0 and GameState.last_run_room == 0 and GameState.last_run_prev_room == 0 and is_equal_approx(GameState.last_run_time_sec, 0.0) and GameState.last_run_offering == 0 and GameState.last_run_result == "", "旧存档缺失死亡与战后报数字段时使用默认值")
     GameState.save_meta()
     var rewritten: Variant = JSON.parse_string(FileAccess.get_file_as_string(save_global))
     _check(typeof(rewritten) == TYPE_DICTIONARY and (rewritten as Dictionary).has("meta_offering") and not (rewritten as Dictionary).has("meta_incense"), "存档改写为 meta_offering")
@@ -1220,10 +1236,17 @@ func _run() -> void:
     GameState.endings_seen = []
     GameState.upgrades = {}
     GameState.blessing_id = ""
-    GameState.last_run_kind = ""
+    GameState.deaths_total = 0
+    GameState.last_run_room = 0
+    GameState.last_run_prev_room = 0
+    GameState.last_run_time_sec = 0.0
     GameState.last_run_offering = 0
+    GameState.last_run_result = ""
+    GameState.last_run_devout = 0
+    GameState.last_run_defiant = 0
+    GameState.last_run_kind = ""
 
-    # ---------- 大厅：走动、站点与战前准备 ----------
+    # ---------- 大厅：走动、站点布局、未标侧门、递进台词与战后报数 ----------
     _check(Home.START_SCENE == "res://scenes/hub.tscn", "主页「开始朝圣」进入大厅")
     _check(main.exit_scene() == "res://scenes/hub.tscn", "关卡退出去向是大厅")
     main.queue_free()
@@ -1234,11 +1257,22 @@ func _run() -> void:
         _finish()
         return
     var hub: Hub = hub_scene.instantiate()
+    hub.debug_block_scene_change = true
     add_child(hub)
     await get_tree().process_frame
-    _check(Hub.STATIONS.size() == 5, "大厅有五个站点")
-    _check(hub.mode == Hub.Mode.WALK and is_equal_approx(hub.player_x, Hub.START_X), "进大厅站在中央")
-    _check(hub.near_id == "", "大厅初始不在站点范围内")
+    _check(Hub.STATIONS.size() == 6, "大厅有六个站点（含最左端隐藏的未标侧门）")
+    var stations_ordered := true
+    var stations_disjoint := true
+    for si in range(Hub.STATIONS.size() - 1):
+        var a_st: Dictionary = Hub.STATIONS[si]
+        var b_st: Dictionary = Hub.STATIONS[si + 1]
+        if float(a_st["x"]) >= float(b_st["x"]):
+            stations_ordered = false
+        if float(a_st["x"]) + float(a_st["half"]) >= float(b_st["x"]) - float(b_st["half"]):
+            stations_disjoint = false
+    _check(stations_ordered and stations_disjoint, "大厅站点从左到右有序且交互热区互不重叠")
+    _check(hub.mode == Hub.Mode.WALK and is_equal_approx(hub.player_x, Hub.WAKE_X) and is_equal_approx(Hub.START_X, Hub.WAKE_X), "进大厅在老僧与祭坛底座旁的醒来点醒来")
+    _check(hub.near_id == "", "醒来点落在热区空隙中，不误触发站点")
     _check(hub.backdrop != null and hub.avatar != null and hub.overlay != null, "大厅背景 / 小人 / 叠加层已创建")
     _check(hub.panel_kind == "" and hub.arrived_kind == "" and hub._notice_text == "", "首次进入大厅不显示结算提示")
 
@@ -1250,10 +1284,10 @@ func _run() -> void:
     _check(is_equal_approx(hub.avatar.position.x, roundf(hub.player_x)) and hub.avatar.moving, "小人跟随位置并播放走路")
     hub._process(0.05)
     _check(not hub.avatar.moving, "松开方向键后停下")
-    hub.player_x = 196.0
+    hub.player_x = 126.0
     hub._update_near()
     _check(hub.near_id == "altar" and hub.backdrop.near_id == "altar", "走到祭坛前锁定站点")
-    hub.player_x = 232.0
+    hub.player_x = Hub.WAKE_X
     hub._update_near()
     _check(hub.near_id == "", "离开站点后取消锁定")
 
@@ -1264,15 +1298,15 @@ func _run() -> void:
     hub._flip_face()
     _check(hub.face == face_before, "再翻一次回到原面")
 
-    # 老祭司：领恩典
-    hub.player_x = 58.0
+    # 焊坛老僧：领恩典 + 死亡次数递进开场白
+    hub.player_x = 76.0
     hub._update_near()
-    _check(hub.near_id == "priest", "走到老祭司前")
+    _check(hub.near_id == "priest", "走到焊坛老僧前")
     hub._interact()
-    _check(hub.mode == Hub.Mode.PANEL and hub.panel_kind == "priest", "F 打开老祭司面板")
+    _check(hub.mode == Hub.Mode.PANEL and hub.panel_kind == "priest", "F 打开焊坛老僧面板")
     var priest_rows: Array = hub.panel_rows()
-    _check(priest_rows.size() == GameState.BLESSINGS.size() + 1 and str(priest_rows[-1]["id"]) == "none", "老祭司面板列出三份恩典与不领")
-    _check(hub.panel_title() == "老祭司 · 领受恩典" and hub.panel_header_right().contains("未领") and hub.panel_blurb().size() == 2, "老祭司面板标题 / 恩典状态 / 台词完整")
+    _check(priest_rows.size() == GameState.BLESSINGS.size() + 1 and str(priest_rows[-1]["id"]) == "none", "焊坛老僧面板列出三份恩典与不领")
+    _check(hub.panel_title() == "焊坛老僧 · 领受恩典" and hub.panel_header_right().contains("未领") and hub.panel_blurb().size() == 2, "焊坛老僧面板标题 / 恩典状态 / 台词完整")
     _check(hub.near_id == "", "打开面板时清空站点锁定")
     hub._move_panel(1)
     _check(hub.panel_index == 1, "面板选择可下移")
@@ -1286,27 +1320,34 @@ func _run() -> void:
     hub._interact()
     hub.panel_index = priest_rows.size() - 1
     hub._confirm_panel()
-    _check(GameState.blessing_id == "" and hub._toast_text.contains("空着手"), "可向老祭司选「不领恩典」清空")
+    _check(GameState.blessing_id == "" and hub._toast_text.contains("空着手"), "可向焊坛老僧选「不领恩典」清空")
     hub._interact()
     hub.panel_index = 0
     hub._confirm_panel()
     _check(GameState.blessing_id == "ember", "重新领回余烬")
 
-    # 赎罪券小贩：永久升级
-    hub.player_x = 362.0
+    # 焊坛老僧死亡次数递进原话校验
+    _check(hub.priest_opening_lines(1) == ["先别动。", "肩上的蜡还没凉。"], "焊坛老僧第 1 次死亡开场白精确匹配")
+    _check(hub.priest_opening_lines(2) == ["旧的那副，拿去填沟了。", "手还是这一双。"] and hub.priest_opening_lines(4) == ["旧的那副，拿去填沟了。", "手还是这一双。"], "焊坛老僧第 2–4 次死亡开场白精确匹配")
+    _check(hub.priest_opening_lines(5) == ["线用掉一半了。", "你先坐着。"] and hub.priest_opening_lines(9) == ["线用掉一半了。", "你先坐着。"], "焊坛老僧第 5–9 次死亡开场白精确匹配")
+    _check(hub.priest_opening_lines(10, false) == ["我记得你第一次坐在这里。", "那时候你不怎么抖。"], "焊坛老僧第 10 次及以上默认开场白精确匹配")
+    _check(hub.priest_opening_lines(10, true) == ["角落那扇门没上锁。", "走的时候，把吊坠放桌上。"], "焊坛老僧高死亡次数交替开场白精确匹配")
+
+    # 灰市执事：永久升级
+    hub.player_x = 358.0
     hub._update_near()
-    _check(hub.near_id == "vendor", "走到赎罪券小贩前")
+    _check(hub.near_id == "vendor", "走到灰市执事前")
     hub._interact()
     _check(hub.mode == Hub.Mode.PANEL and hub.panel_kind == "vendor", "打开赎罪券面板")
     var vendor_rows: Array = hub.panel_rows()
     _check(vendor_rows.size() == 4 and vendor_rows.size() == GameState.UPGRADES.size(), "赎罪券面板列出四张赎罪券")
-    _check(hub.panel_title() == "赎罪券小贩" and hub.panel_header_right().contains("0"), "小贩面板标题与祭品数")
+    _check(hub.panel_title() == "灰市执事" and hub.panel_header_right().contains("0"), "灰市执事面板标题与焚值数")
     hub._confirm_panel()
-    _check(GameState.upgrade_level("ash") == 0 and hub._toast_text.contains("还差 30"), "祭品不够时不能买并提示差额")
+    _check(GameState.upgrade_level("ash") == 0 and hub._toast_text.contains("还差 30"), "焚值不够时不能买并提示差额")
     GameState.meta_offering = 30
     hub._confirm_panel()
-    _check(GameState.upgrade_level("ash") == 1, "祭品足够时买到赎罪券")
-    _check(GameState.meta_offering == 0 and GameState.altar_level == 1, "买赎罪券扣祭品并让坛位 +1")
+    _check(GameState.upgrade_level("ash") == 1, "焚值足够时买到赎罪券")
+    _check(GameState.meta_offering == 0 and GameState.altar_level == 1, "买赎罪券扣焚值并让坛位 +1")
     _check(hub.mode == Hub.Mode.PANEL and hub.backdrop.buy_flash > 0.0, "买完面板保持打开且祭坛闪光")
     var saved_hub: Variant = JSON.parse_string(FileAccess.get_file_as_string(save_global))
     var saved_hub_ok := typeof(saved_hub) == TYPE_DICTIONARY
@@ -1329,7 +1370,7 @@ func _run() -> void:
     _check(hub.mode == Hub.Mode.WALK, "点击面板外关闭面板")
 
     # 祭坛：查看局外进度
-    hub.player_x = 196.0
+    hub.player_x = 126.0
     hub._update_near()
     hub._interact()
     _check(hub.mode == Hub.Mode.PANEL and hub.panel_kind == "altar", "打开祭坛面板")
@@ -1343,15 +1384,56 @@ func _run() -> void:
     hub._confirm_panel()
     _check(hub.mode == Hub.Mode.WALK, "祭坛面板确认后关闭")
 
-    # 影子：会说话的站点
-    hub.player_x = 258.0
+    # 废片：电缆阴影独立站点 + 死亡次数递进 + 战后报数
+    hub.player_x = 218.0
     hub._update_near()
-    _check(hub.near_id == "shadow" and hub.backdrop.shadow_attention > 0.5, "靠近影子时影子注视")
+    _check(hub.near_id == "shadow" and hub.backdrop.shadow_attention > 0.5, "靠近废片时废片注视")
     hub._interact()
-    _check(hub.mode == Hub.Mode.PANEL and hub.panel_kind == "shadow", "凝视影子打开对话")
-    _check(hub.shadow_lines().size() >= 2 and hub.panel_rows().is_empty(), "影子有台词但无可选项")
+    _check(hub.mode == Hub.Mode.PANEL and hub.panel_kind == "shadow" and hub.panel_title() == "废片", "按 F 打开废片对话面板")
+    _check(hub.shadow_lines().size() >= 2 and hub.panel_rows().is_empty(), "废片有台词但无可选项")
     hub._close_panel()
     _check(hub.mode == Hub.Mode.WALK and hub.near_id == "shadow", "关闭对话回到站点范围")
+
+    # 废片死亡递进与随机吊坠原话校验
+    _check(hub.shadow_death_lines(1) == ["拖回来的时候，你的手还攥着。", "现在松开了。"], "废片第 1 次死亡台词精确匹配")
+    _check(hub.shadow_death_lines(2) == ["这次停了很久。", "比上一次久。"] and hub.shadow_death_lines(4) == ["这次停了很久。", "比上一次久。"], "废片第 2–4 次死亡台词精确匹配")
+    _check(hub.shadow_death_lines(5) == ["线头露出来了。", "左边。"] and hub.shadow_death_lines(9) == ["线头露出来了。", "左边。"], "废片第 5–9 次死亡台词精确匹配")
+    _check(hub.shadow_death_lines(10) == ["上一具的眉毛有点歪。", "这一具没有。"], "废片第 10 次及以上死亡台词精确匹配")
+    _check(hub.shadow_death_lines(3, true) == ["刚才我听见吊坠响了一声。", "这里本来没有那种声音。"], "废片随机吊坠台词精确匹配")
+
+    # 废片战后报数校验
+    _check(Hub.format_run_time(35.0) == "不到一分钟" and Hub.format_run_time(724.0) == "12分04秒", "战后报数时间格式化正确")
+    GameState.last_run_result = "died"
+    GameState.last_run_room = 3
+    GameState.last_run_prev_room = 2
+    GameState.last_run_time_sec = 724.0
+    GameState.last_run_offering = 48
+    GameState.last_run_devout = 30
+    GameState.last_run_defiant = 18
+    _check(hub.shadow_report_lines() == ["第 3 间。", "12分04秒。", "48。", "比上次多了一间。"], "废片普通报数与比上次多走一间精确匹配")
+    _check(hub.shadow_ratio_lines(60, 40) == ["顺面 60%，逆面 40%。", "都进同一个炉子了。"], "废片顺逆占比预留接口精确匹配")
+    GameState.last_run_room = 1
+    GameState.last_run_prev_room = 2
+    GameState.last_run_time_sec = 12.0
+    GameState.last_run_offering = 0
+    _check(hub.shadow_report_lines() == ["第一间。", "不到一分钟。", "零。"], "废片零收获 / 刚出门即死报数精确匹配")
+    GameState.last_run_result = "door"
+    _check(hub.shadow_report_lines() == ["这次没有数。", "线是空的。"], "废片未标侧门离开后报数精确匹配")
+
+    # 最左端未标侧门：无提示、交互后黑屏离开并写入存档
+    GameState.left_through_door = false
+    GameState.last_run_result = "died"
+    hub.player_x = 24.0
+    hub._update_near()
+    _check(hub.near_id == "side_door" and bool(hub.near_station().get("hidden", false)) and str(hub.near_station().get("prompt", "")) == "", "最左端未标侧门无文字提示与标签")
+    hub._interact()
+    _check(hub.mode == Hub.Mode.DOOR_FADE_OUT and hub.is_fading(), "未标侧门按 F 进入黑屏淡出")
+    hub._process(Hub.DOOR_FADE_TIME + 0.05)
+    _check(hub.mode == Hub.Mode.DOOR_TEXT and GameState.left_through_door and GameState.last_run_result == "door", "未标侧门黑屏并记录离开与 door 状态")
+    var saved_side_door: Variant = JSON.parse_string(FileAccess.get_file_as_string(save_global))
+    _check(typeof(saved_side_door) == TYPE_DICTIONARY and bool((saved_side_door as Dictionary).get("left_through_door", false)) and str((saved_side_door as Dictionary).get("last_run_result", "")) == "door", "未标侧门离开状态写入 save.json")
+    hub.mode = Hub.Mode.WALK
+    hub._fade_t = 0.0
 
     # 朝圣之门与回主页的淡出
     hub.player_x = 434.0
@@ -1371,14 +1453,16 @@ func _run() -> void:
     hub.queue_free()
     await get_tree().process_frame
 
-    # 回大厅：战果提示
+    # 回大厅：死亡结算新文案 & 在老僧和底座旁醒来
     GameState.last_run_kind = "died"
+    GameState.last_run_result = "died"
     GameState.last_run_offering = 42
     var hub2: Hub = hub_scene.instantiate()
     add_child(hub2)
     await get_tree().process_frame
-    _check(hub2._notice_text.contains("+42") and hub2._notice_timer > 0.0, "死回来时大厅提示祭品入账")
-    _check(GameState.last_run_kind == "" and hub2.arrived_kind == "died", "到账提示只显示一次")
+    _check(hub2._notice_text == "躯壳报废 · 双臂已回收 · 焚值 +42 已记账" and hub2._notice_timer > 0.0, "死亡回大厅提示新结算文案")
+    _check(is_equal_approx(hub2.player_x, Hub.WAKE_X), "死亡回大厅在老僧与底座旁边醒来")
+    _check(GameState.last_run_kind == "" and hub2.arrived_kind == "died" and GameState.last_run_offering == 42, "到账提示只弹一次且保留 last_run_offering 供废片报数")
     _check(hub2.result_text("left", 0).contains("两手空空") and hub2.result_text("cleared", 5).contains("+5"), "结算文案覆盖清空与空手离开")
     _check(hub2.panel_blurb().is_empty(), "未知面板不产生残留内容")
     hub2.queue_free()
@@ -1451,8 +1535,15 @@ func _run() -> void:
     GameState.endings_seen = endings_before
     GameState.upgrades = upgrades_before
     GameState.blessing_id = blessing_before
+    GameState.deaths_total = deaths_before
+    GameState.last_run_room = last_room_before
+    GameState.last_run_prev_room = last_prev_room_before
+    GameState.last_run_time_sec = last_time_before
+    GameState.last_run_offering = last_offering_before
+    GameState.last_run_result = last_result_before
+    GameState.last_run_devout = last_devout_before
+    GameState.last_run_defiant = last_defiant_before
     GameState.last_run_kind = ""
-    GameState.last_run_offering = 0
     if had_save:
         var restore_final := FileAccess.open(save_global, FileAccess.WRITE)
         if restore_final != null:

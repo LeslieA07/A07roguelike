@@ -66,6 +66,13 @@ func _backup_save() -> void:
 		"blessing_id": GameState.blessing_id,
 		"last_run_kind": GameState.last_run_kind,
 		"last_run_offering": GameState.last_run_offering,
+		"deaths_total": GameState.deaths_total,
+		"last_run_room": GameState.last_run_room,
+		"last_run_prev_room": GameState.last_run_prev_room,
+		"last_run_time_sec": GameState.last_run_time_sec,
+		"last_run_result": GameState.last_run_result,
+		"last_run_devout": GameState.last_run_devout,
+		"last_run_defiant": GameState.last_run_defiant,
 	}
 	GameState.meta_offering = 0
 	GameState.altar_level = 0
@@ -76,6 +83,13 @@ func _backup_save() -> void:
 	GameState.blessing_id = ""
 	GameState.last_run_kind = ""
 	GameState.last_run_offering = 0
+	GameState.deaths_total = 0
+	GameState.last_run_room = 0
+	GameState.last_run_prev_room = 0
+	GameState.last_run_time_sec = 0.0
+	GameState.last_run_result = ""
+	GameState.last_run_devout = 0
+	GameState.last_run_defiant = 0
 
 
 func _restore_meta() -> void:
@@ -247,11 +261,12 @@ func _test_chapter_flow() -> void:
 	var scroll_ok := true
 	for frac: float in [0.40, 0.55, 0.68]:
 		var probe_x: float = roundf(r0_width * frac)
-		player.position = Vector2(probe_x, 221.0)
+		player.position = Vector2(probe_x, 120.0)
 		player.velocity = Vector2.ZERO
 		await get_tree().process_frame
 		await get_tree().process_frame
-		if not _near(chapter._camera.position.x, probe_x, 0.01):
+		var expected_cam_x: float = roundf(clampf(player.global_position.x, 240.0, r0_width - 240.0))
+		if not _near(chapter._camera.position.x, expected_cam_x, 0.01):
 			scroll_ok = false
 	var exit_y0: float = float(chapter._room.get("exit_y", 238.0))
 	player.position = Vector2(r0_width - 50.0, exit_y0 - 17.0)
@@ -404,7 +419,8 @@ func _test_chapter_flow() -> void:
 	_check(chapter.current_phase_name() == "finished" and chapter.finished_kind() == "cleared" and chapter.is_settled(), "事件房领完道具后第一章结算完成")
 	_check(get_tree().paused and GameState.fire_paused and ui.mode == "result" and ui.result_kind == "cleared", "章节结算显示 result 面板并暂停")
 	_check(ui.result_media == media_at_finish and ui.result_offering == total_at_finish and ui.result_items.size() == 3, "结算面板展示本局灵媒、祭品与 3 件道具")
-	_check(GameState.last_run_kind == "cleared" and GameState.last_run_offering == total_at_finish, "章节完成记录 cleared 与祭品数")
+	_check(GameState.last_run_kind == "cleared" and GameState.last_run_result == "cleared" and GameState.last_run_offering == total_at_finish and GameState.last_run_room == 4, "章节完成记录 cleared、房间数与焚值数")
+	_check(GameState.deaths_total == 0, "通关不增加死亡次数")
 	_check(GameState.meta_offering == meta_before_settle + total_at_finish, "完成后把本局祭品并入局外祭品")
 	var saved = JSON.parse_string(FileAccess.get_file_as_string(SAVE_PATH))
 	_check(saved is Dictionary and int(saved.get("meta_offering", -1)) == GameState.meta_offering, "settle_run 写入 save.json 的 meta_offering 正确")
@@ -908,16 +924,18 @@ func _test_falls_and_settlement() -> void:
 	death_player.hp = 5
 	death_player._invuln = 0.0
 	var meta_before_death: int = GameState.meta_offering
+	var deaths_before_death: int = GameState.deaths_total
 	death_player._apply_damage(10)
 	_check(death_player.is_dead() and death_chapter.current_phase_name() == "finished" and death_chapter.finished_kind() == "died", "生命归零触发死亡结算")
 	_check(get_tree().paused and GameState.fire_paused and death_chapter.is_settled(), "死亡面板打开时暂停并标记已入账")
+	_check(GameState.deaths_total == deaths_before_death + 1 and GameState.last_run_result == "died" and GameState.last_run_room == 1, "死亡累计次数 +1 并记录到达房间与 died 结果")
 	_check(GameState.last_run_kind == "died" and GameState.last_run_offering == 23 and GameState.offering_total == 23, "死亡记录本局祭品总数 23")
 	_check(GameState.meta_offering == meta_before_death + 23, "死亡后祭品 23 已并入局外")
 	var death_ui = death_chapter._ui
 	_check(death_ui.mode == "result" and death_ui.result_kind == "died" and death_ui.result_offering == 23, "死亡结算面板展示祭品 23")
 	_check(death_ui.result_media == 7 and death_ui.result_items.size() == 2, "死亡结算仍展示本局灵媒与道具")
 	var death_saved = JSON.parse_string(FileAccess.get_file_as_string(SAVE_PATH))
-	_check(death_saved is Dictionary and int(death_saved.get("meta_offering", -1)) == GameState.meta_offering, "死亡结算写入 meta_offering")
+	_check(death_saved is Dictionary and int(death_saved.get("meta_offering", -1)) == GameState.meta_offering and int(death_saved.get("deaths_total", -1)) == GameState.deaths_total and str(death_saved.get("last_run_result", "")) == "died", "死亡结算写入 meta_offering、deaths_total 与 last_run_result")
 	_check(death_saved is Dictionary and not death_saved.has("spirit_media") and not death_saved.has("run_items") and not death_saved.has("fire_gauge"), "死亡结算不把灵媒/道具/火力写入存档")
 	var meta_after_death: int = GameState.meta_offering
 	death_chapter._finish_run("cleared")

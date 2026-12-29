@@ -8,10 +8,12 @@ var _camera: GameCamera
 var _finished := false
 var _kills := 0
 var _total_enemies := 0
+var _run_time_sec := 0.0
 
 
 func _ready() -> void:
     Juice.reset()
+    _run_time_sec = 0.0
     GameState.reset_run()
     _camera = GameCamera.new()
     add_child(_camera)
@@ -24,8 +26,13 @@ func _ready() -> void:
     EventBus.altar_offering.connect(_on_altar_offering)
 
 
+func _process(delta: float) -> void:
+    if not _finished:
+        _run_time_sec += delta
+
+
 func _on_player_died() -> void:
-    _finish("你死了 — 祭品已入账。R 重开 · Esc 回大厅", "died")
+    _finish("躯壳报废 · 双臂已回收 · 焚值 +%d 已记账 · R 重开 · Esc 回大厅" % GameState.offering_total, "died")
 
 
 func _on_enemy_died(_world_position: Vector2) -> void:
@@ -67,9 +74,7 @@ func _finish(text: String, kind: String = "") -> void:
     if _finished:
         return
     _finished = true
-    GameState.last_run_kind = kind
-    GameState.last_run_offering = GameState.offering_total
-    GameState.settle_run()
+    GameState.record_run_settlement(kind, 1, _run_time_sec)
     EventBus.run_event.emit(text)
 
 

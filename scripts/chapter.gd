@@ -49,6 +49,7 @@ var _active_seed: int = 0
 var _last_safe_pos := Vector2.ZERO
 var _settled := false
 var _finished_kind := ""
+var _run_time_sec := 0.0
 
 var _reward_options: Array[Dictionary] = []
 var _reward_selected := 0
@@ -64,6 +65,7 @@ func _ready() -> void:
     process_mode = Node.PROCESS_MODE_ALWAYS
     get_tree().paused = false
     Juice.reset()
+    _run_time_sec = 0.0
     GameState.reset_run()
     GameState.set_fire_enabled(true)
     if debug_seed >= 0:
@@ -265,7 +267,9 @@ func _clear_projectiles() -> void:
 
 # ───────────────────────────── 帧更新 ─────────────────────────────
 
-func _process(_delta: float) -> void:
+func _process(delta: float) -> void:
+    if (phase == Phase.COMBAT or phase == Phase.CLEARED) and not get_tree().paused:
+        _run_time_sec += delta
     if _ui == null or _player == null:
         return
     if phase == Phase.CLEARED and not get_tree().paused and _player.position.x >= room_width() - EXIT_ZONE:
@@ -620,9 +624,7 @@ func _finish_run(kind: String) -> void:
     _hud.visible = true
     get_tree().paused = true
     GameState.set_fire_paused(true)
-    GameState.last_run_kind = kind
-    GameState.last_run_offering = GameState.offering_total
-    GameState.settle_run()
+    GameState.record_run_settlement(kind, room_index + 1, _run_time_sec)
     _ui.set_prompt("")
     _ui.show_result(kind, GameState.last_run_offering, GameState.spirit_media, GameState.run_items)
 

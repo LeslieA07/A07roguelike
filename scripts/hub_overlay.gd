@@ -1,6 +1,6 @@
 extends Node2D
 class_name HubOverlay
-## 大厅叠加层：站点字幕 / 交互提示气泡 / 顶栏与底栏 / 面板 / 回大厅提示 / 吐司 / 淡入淡出。
+## 大厅叠加层：站点字幕 / 交互提示气泡 / 顶栏与底栏 / 面板 / 回大厅提示 / 吐司 / 侧门黑屏 / 淡入淡出。
 ## 只读 hub 的状态；点击与按键由 hub.gd 的 _unhandled_input 处理。
 
 var hub: Hub
@@ -29,6 +29,9 @@ func _process(_delta: float) -> void:
 func _draw() -> void:
     if hub == null:
         return
+    if hub.mode == Hub.Mode.DOOR_TEXT:
+        _draw_door_text()
+        return
     _draw_captions()
     if hub.mode == Hub.Mode.WALK:
         _draw_prompt()
@@ -52,10 +55,14 @@ func _draw() -> void:
 
 func _draw_captions() -> void:
     var labels := {
-        "priest": "老祭司", "altar": "祭坛", "shadow": "影子", "vendor": "赎罪券小贩", "gate": "朝圣之门",
+        "priest": "焊坛老僧", "altar": "祭坛", "shadow": "废片", "vendor": "灰市执事", "gate": "朝圣之门",
     }
     for st in Hub.STATIONS:
+        if bool(st.get("hidden", false)):
+            continue
         var id := str(st["id"])
+        if not labels.has(id):
+            continue
         var near := hub.near_id == id and hub.mode == Hub.Mode.WALK
         var label: String = labels[id]
         var col := Color(1.0, 0.90, 0.70, 0.96) if near else Color(0.70, 0.64, 0.55, 0.80)
@@ -67,9 +74,12 @@ func _draw_captions() -> void:
 
 func _draw_prompt() -> void:
     var st := hub.near_station()
-    if st.is_empty():
+    if st.is_empty() or bool(st.get("hidden", false)):
         return
-    var text := "F · " + str(st["prompt"])
+    var prompt := str(st.get("prompt", ""))
+    if prompt == "":
+        return
+    var text := "F · " + prompt
     var w := _font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, 9).x
     var box_w := roundf(w + 16.0)
     var cx := clampf(float(st["x"]), box_w * 0.5 + 4.0, 480.0 - box_w * 0.5 - 4.0)
@@ -90,14 +100,13 @@ func _draw_prompt() -> void:
 func _draw_top_bar() -> void:
     draw_rect(Rect2(0.0, 0.0, 480.0, 21.0), Color(0.035, 0.028, 0.024, 0.86))
     draw_rect(Rect2(0.0, 21.0, 480.0, 1.0), Color(0.48, 0.38, 0.26, 0.45))
-    # 小香炉图标
     var ix := 10.0
     var iy := 15.0
     draw_rect(Rect2(ix + 1.0, iy - 8.0, 1.5, 7.0), Color("c9a24a"))
     draw_rect(Rect2(ix + 5.0, iy - 9.0, 1.5, 8.0), Color("e8b44a"))
     draw_rect(Rect2(ix, iy - 1.0, 8.0, 2.0), Color("8a6a34"))
     draw_rect(Rect2(ix + 2.0, iy + 1.0, 4.0, 3.0), Color("6b5a3c"))
-    var meta := "祭品 × %d" % GameState.meta_offering
+    var meta := "焚值 × %d" % GameState.meta_offering
     draw_string(_font, Vector2(24.0, 15.0), meta, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Color(0.96, 0.88, 0.68))
     var mw := _font.get_string_size(meta, HORIZONTAL_ALIGNMENT_LEFT, -1, 9).x
     draw_string(_font, Vector2(24.0 + mw + 9.0, 15.0), "坛位 %d" % GameState.altar_level, HORIZONTAL_ALIGNMENT_LEFT, -1, 8, Color(0.80, 0.73, 0.60))
@@ -198,7 +207,7 @@ func _draw_vendor_rows() -> void:
         else:
             var afford := GameState.meta_offering >= cost
             var ccol := Color(0.97, 0.80, 0.42) if afford else Color(0.85, 0.42, 0.34)
-            draw_string(_font, Vector2(0.0, base_y), "祭品 %d" % cost, HORIZONTAL_ALIGNMENT_RIGHT, r.end.x - 10.0, 9, ccol)
+            draw_string(_font, Vector2(0.0, base_y), "焚值 %d" % cost, HORIZONTAL_ALIGNMENT_RIGHT, r.end.x - 10.0, 9, ccol)
         draw_string(_font, Vector2(r.position.x + 10.0, base_y + 11.0), str(row["desc"]), HORIZONTAL_ALIGNMENT_LEFT, -1, 8, Color(0.72, 0.67, 0.59))
 
 
@@ -209,17 +218,30 @@ func _draw_altar_body() -> void:
         draw_string(_font, Vector2(150.0, y), str(pair[1]), HORIZONTAL_ALIGNMENT_LEFT, 250.0, 9, Color(0.90, 0.84, 0.72))
         y += 17.0
     draw_rect(Rect2(84.0, 178.0, 312.0, 1.0), Color(0.45, 0.36, 0.25, 0.35))
-    _text("“祭品在血里赚，在大厅里留下。”", 240.0, 196.0, 9, Color(0.72, 0.65, 0.55, 0.92))
+    _text("“顺面逆面，都记在同一本账上。”", 240.0, 196.0, 9, Color(0.72, 0.65, 0.55, 0.92))
 
 
 func _draw_shadow_body() -> void:
-    var y := 88.0
+    var y := 84.0
     for line in hub.shadow_lines():
-        draw_string(_font, Vector2(84.0, y), line, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(0.80, 0.74, 0.66, 0.95))
-        y += 18.0
+        if line == "":
+            y += 7.0
+            continue
+        draw_string(_font, Vector2(84.0, y), line, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(0.84, 0.79, 0.70, 0.96))
+        y += 14.0
 
 
-# ---------------------------------------------------------------- 提示、吐司与黑屏
+# ---------------------------------------------------------------- 侧门黑屏、提示、吐司
+
+func _draw_door_text() -> void:
+    draw_rect(Rect2(0.0, 0.0, 480.0, 270.0), Color(0.02, 0.018, 0.015))
+    var t := hub._door_text_t
+    var a := clampf(t / 0.6, 0.0, 1.0)
+    _text("你离开了。祭坛还在那里。", 240.0, 136.0, 14, Color(0.91, 0.86, 0.76, a), 2, Color(0.0, 0.0, 0.0, 0.6))
+    if t >= Hub.DOOR_TEXT_MIN_TIME:
+        var hint_a := clampf((t - Hub.DOOR_TEXT_MIN_TIME) / 0.5, 0.0, 1.0) * (0.6 + 0.3 * sin(hub._time * 3.0))
+        _text("按任意键 / 点击，回到标题", 240.0, 160.0, 8, Color(0.62, 0.58, 0.50, hint_a))
+
 
 func _draw_notice() -> void:
     var a := 1.0

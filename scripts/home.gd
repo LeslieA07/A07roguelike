@@ -232,8 +232,7 @@ func _continue_from_door_text() -> void:
 		return
 	phase = Phase.DOOR_FADE_IN
 	phase_time = 0.0
-	GameState.left_through_door = true
-	GameState.save_meta()
+	GameState.record_door_leave()
 	Sfx.play("offering", -12.0, 0.88)
 
 

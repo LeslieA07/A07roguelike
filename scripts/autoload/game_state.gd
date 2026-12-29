@@ -77,17 +77,27 @@ var meta_offering: int = 0
 var altar_level: int = 0
 var runs_started: int = 0
 var endings_seen: Array = []
-## 是否曾从主页角落那扇没有标记的门离开过（第四面墙彩蛋）。
+## 是否曾从未标侧门离开过（第四面墙彩蛋）。
 var left_through_door: bool = false
+## 累计死亡次数（用于焊坛老僧 / 废片递进台词）。
+var deaths_total: int = 0
+## 上一局统计（用于废片战后报数；持久化写入存档）。
+var last_run_room: int = 0
+var last_run_prev_room: int = 0
+var last_run_time_sec: float = 0.0
+var last_run_offering: int = 0
+var last_run_result: String = ""
+## 预留：上一局顺/逆焚值拆分（供后期二周目 / 第三章报数追加占比）。
+var last_run_devout: int = 0
+var last_run_defiant: int = 0
 
 # —— 大厅（战前准备）——
 ## 赎罪券等级：升级 id → 已购等级（写入存档）。
 var upgrades: Dictionary = {}
 ## 本局领受的恩典 id；空串 = 未领（不写入存档）。
 var blessing_id: String = ""
-## 上一局结算摘要，仅用于回大厅时的提示，reset_run 时清空。
+## 上一局一次性回大厅顶部提示标记，回大厅展示后清空（不写入存档）。
 var last_run_kind: String = ""
-var last_run_offering: int = 0
 
 
 func _ready() -> void:
@@ -110,7 +120,6 @@ func reset_run() -> void:
     _fire_chain_t = -1.0
     _fire_chain_count = 0
     last_run_kind = ""
-    last_run_offering = 0
     runs_started += 1
     EventBus.offering_changed.emit(offering_total, offering_devout, offering_defiant)
     EventBus.spirit_media_changed.emit(spirit_media)
@@ -138,6 +147,35 @@ func settle_run() -> void:
     ## 一局结束：金色和红色全部倒进同一个炉子。
     if offering_total > 0:
         meta_offering += offering_total
+    save_meta()
+
+
+func record_run_settlement(result: String, room_reached: int, elapsed_sec: float) -> void:
+    ## 结算本局并持久化上一局统计（死亡次数、房间、用时、焚值、结果）。
+    last_run_prev_room = last_run_room
+    last_run_room = maxi(room_reached, 1)
+    last_run_time_sec = maxf(elapsed_sec, 0.0)
+    last_run_offering = offering_total
+    last_run_devout = offering_devout
+    last_run_defiant = offering_defiant
+    last_run_result = result
+    last_run_kind = result
+    if result == "died":
+        deaths_total += 1
+    settle_run()
+
+
+func record_door_leave() -> void:
+    ## 从未标侧门离开：标记彩蛋并把上一局结果写为 "door" 后存档。
+    left_through_door = true
+    last_run_prev_room = last_run_room
+    last_run_room = 0
+    last_run_time_sec = 0.0
+    last_run_offering = 0
+    last_run_devout = 0
+    last_run_defiant = 0
+    last_run_result = "door"
+    last_run_kind = ""
     save_meta()
 
 
@@ -444,6 +482,14 @@ func save_meta() -> void:
         "endings_seen": endings_seen,
         "left_through_door": left_through_door,
         "upgrades": upgrades,
+        "deaths_total": deaths_total,
+        "last_run_room": last_run_room,
+        "last_run_prev_room": last_run_prev_room,
+        "last_run_time_sec": last_run_time_sec,
+        "last_run_offering": last_run_offering,
+        "last_run_result": last_run_result,
+        "last_run_devout": last_run_devout,
+        "last_run_defiant": last_run_defiant,
     }
     var file := FileAccess.open(SAVE_PATH, FileAccess.WRITE)
     if file == null:
@@ -471,6 +517,19 @@ func load_meta() -> void:
     if typeof(seen) == TYPE_ARRAY:
         endings_seen = seen
     left_through_door = bool(dict.get("left_through_door", false))
+    # 死亡与战后报数统计：旧存档缺省用默认值。
+    deaths_total = maxi(int(dict.get("deaths_total", 0)), 0)
+    last_run_room = maxi(int(dict.get("last_run_room", 0)), 0)
+    last_run_prev_room = maxi(int(dict.get("last_run_prev_room", 0)), 0)
+    last_run_time_sec = maxf(float(dict.get("last_run_time_sec", 0.0)), 0.0)
+    last_run_offering = maxi(int(dict.get("last_run_offering", 0)), 0)
+    last_run_devout = maxi(int(dict.get("last_run_devout", 0)), 0)
+    last_run_defiant = maxi(int(dict.get("last_run_defiant", 0)), 0)
+    var saved_result := str(dict.get("last_run_result", ""))
+    if saved_result in ["", "died", "cleared", "left", "door"]:
+        last_run_result = saved_result
+    else:
+        last_run_result = ""
     # 大厅赎罪券：旧存档没有 upgrades 字段，缺省视为都没买；未知 id 与超界等级丢弃。
     upgrades = {}
     var saved_upgrades: Variant = dict.get("upgrades", {})

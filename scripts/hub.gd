@@ -1,21 +1,30 @@
 extends Node2D
 class_name Hub
 ## 祭坛大厅：进入游戏后的战前准备场景（主页 → 大厅 → 关卡 → 大厅）。
-## 玩家是顺/逆两面小人（与关卡一致）。五个站点：老祭司（领恩典）、祭坛（查看）、影子（对话）、赎罪券小贩（永久升级）、朝圣之门（出发）。
+## 玩家是顺/逆两面小人（与关卡一致）。
+## 从左到右动线（480×270 单屏）：
+##   未标侧门（最左端阴影，无提示无箭头）→ 焊坛老僧 + 祭坛底座（左侧焊在一起）
+##   → 醒来点（蜡渍/线头）→ 废片（中偏左电缆阴影，战后报数与死亡递进）
+##   → 灰市执事（右侧，赎罪券）→ 朝圣之门（最右端，出发）。
 ## 逻辑：A/D 走动，靠近站点 F 交互；Q 翻面；Esc 回主页；面板内 ↑↓/W S 选择，Enter/点击确认，Esc 关闭。
 
-enum Mode { WALK, PANEL, FADING_HOME, FADING_RUN }
+enum Mode { WALK, PANEL, FADING_HOME, FADING_RUN, DOOR_FADE_OUT, DOOR_TEXT }
 
 const HOME_SCENE := "res://scenes/home.tscn"
 const RUN_SCENE := "res://scenes/chapter.tscn"
 const WALK_SPEED := 88.0
-const MIN_X := 22.0
+const MIN_X := 20.0
 const MAX_X := 458.0
-const START_X := 232.0
+## 醒来点：紧挨焊坛老僧与祭坛底座右侧，脚下有蜡渍与线头，右侧紧邻废片，且落在热区空隙中。
+const WAKE_X := 168.0
+const START_X := WAKE_X
 const FADE_TIME := 0.34
 const APPEAR_TIME := 0.32
+const DOOR_FADE_TIME := 0.45
+const DOOR_TEXT_MIN_TIME := 0.8
 const NOTICE_TIME := 5.0
 const TOAST_TIME := 2.2
+const SHADOW_PENDANT_CHANCE := 0.15
 const HINT_Y := 226.0
 const PANEL_RECT := Rect2(62.0, 34.0, 356.0, 202.0)
 const ROW_X := 72.0
@@ -24,12 +33,14 @@ const ROW_H := 26.0
 const ROW_STEP := 28.0
 const ROW0_BASELINE := 114.0
 
-## 站点：id / 中心 x / 交互半宽 / 交互提示 / 头顶气泡基线 y（区间互不重叠，START_X 落在空隙里）。
+## 站点：id / 中心 x / 交互半宽 / 交互提示 / 头顶气泡基线 y（区间互不重叠，WAKE_X 落在空隙里）。
+## side_door 标记 hidden=true：无文字提示、无底部字幕、无箭头。
 const STATIONS: Array[Dictionary] = [
-    {"id": "priest", "x": 58.0, "half": 30.0, "prompt": "听听老祭司", "bubble_y": 112.0},
-    {"id": "altar", "x": 196.0, "half": 32.0, "prompt": "查看祭坛", "bubble_y": 136.0},
-    {"id": "shadow", "x": 258.0, "half": 14.0, "prompt": "凝视影子", "bubble_y": 124.0},
-    {"id": "vendor", "x": 362.0, "half": 32.0, "prompt": "赎罪券", "bubble_y": 104.0},
+    {"id": "side_door", "x": 24.0, "half": 16.0, "prompt": "", "bubble_y": 140.0, "hidden": true},
+    {"id": "priest", "x": 76.0, "half": 24.0, "prompt": "找焊坛老僧", "bubble_y": 112.0},
+    {"id": "altar", "x": 126.0, "half": 22.0, "prompt": "查看祭坛", "bubble_y": 136.0},
+    {"id": "shadow", "x": 218.0, "half": 26.0, "prompt": "听废片报数", "bubble_y": 124.0},
+    {"id": "vendor", "x": 358.0, "half": 32.0, "prompt": "灰市执事", "bubble_y": 104.0},
     {"id": "gate", "x": 434.0, "half": 24.0, "prompt": "开始朝圣", "bubble_y": 118.0},
 ]
 
@@ -40,6 +51,9 @@ var near_id := ""
 var panel_kind := ""
 var panel_index := 0
 var arrived_kind := ""
+## 预留接口：后期二周目 / 第三章可在废片报数后追加顺逆占比。
+var debug_show_face_ratio := false
+var debug_block_scene_change := false
 
 var backdrop: HubBackdrop
 var avatar: HubAvatar
@@ -47,21 +61,29 @@ var overlay: HubOverlay
 
 var _time := 0.0
 var _fade_t := 0.0
+var _door_text_t := 0.0
 var _appear := 1.0
 var _notice_text := ""
 var _notice_timer := 0.0
 var _toast_text := ""
 var _toast_timer := 0.0
 var _last_mouse := Vector2(-1.0, -1.0)
+var _rng := RandomNumberGenerator.new()
+var _shadow_pendant_active := false
+var _priest_high_visits := 0
+var _priest_high_alt := false
 
 
 func _ready() -> void:
     Juice.reset()
+    _rng.randomize()
     face = Player.Face.DEVOUT
+    player_x = WAKE_X
     backdrop = HubBackdrop.new()
     add_child(backdrop)
     avatar = HubAvatar.new()
     avatar.face = face
+    avatar.facing = 1
     avatar.position = Vector2(roundf(player_x), HubBackdrop.FLOOR_Y)
     add_child(avatar)
     overlay = HubOverlay.new()
@@ -73,19 +95,18 @@ func _ready() -> void:
         var amount := GameState.last_run_offering
         _show_notice(result_text(arrived_kind, amount))
         GameState.last_run_kind = ""
-        GameState.last_run_offering = 0
     _update_near()
 
 
 func result_text(kind: String, amount: int) -> String:
     match kind:
         "died":
-            return "你死了 · 祭品 +%d 已入账" % amount
+            return "躯壳报废 · 双臂已回收 · 焚值 +%d 已记账" % amount
         "cleared":
-            return "试炼清空 · 祭品 +%d 已入账" % amount
+            return "试炼清空 · 焚值 +%d 已记账" % amount
         "left":
             if amount > 0:
-                return "你离开了 · 祭品 +%d 已入账" % amount
+                return "你离开了 · 焚值 +%d 已记账" % amount
             return "你离开了 · 这一趟两手空空"
     return ""
 
@@ -120,6 +141,14 @@ func _process(delta: float) -> void:
             _fade_t = minf(_fade_t + delta / FADE_TIME, 1.0)
             if _fade_t >= 1.0:
                 _finish_fade()
+        Mode.DOOR_FADE_OUT:
+            _fade_t = minf(_fade_t + delta / DOOR_FADE_TIME, 1.0)
+            if _fade_t >= 1.0:
+                mode = Mode.DOOR_TEXT
+                _door_text_t = 0.0
+                GameState.record_door_leave()
+        Mode.DOOR_TEXT:
+            _door_text_t += delta
 
 
 func _update_walk(delta: float) -> void:
@@ -177,7 +206,19 @@ func near_station() -> Dictionary:
 # ---------------------------------------------------------------- 输入
 
 func _unhandled_input(event: InputEvent) -> void:
-    if mode == Mode.FADING_HOME or mode == Mode.FADING_RUN:
+    if mode == Mode.FADING_HOME or mode == Mode.FADING_RUN or mode == Mode.DOOR_FADE_OUT:
+        return
+    if mode == Mode.DOOR_TEXT:
+        if event is InputEventKey:
+            var key := event as InputEventKey
+            if key.pressed and not key.echo:
+                _continue_from_door_text()
+                get_viewport().set_input_as_handled()
+        elif event is InputEventMouseButton:
+            var mb := event as InputEventMouseButton
+            if mb.pressed and mb.button_index == MOUSE_BUTTON_LEFT:
+                _continue_from_door_text()
+                get_viewport().set_input_as_handled()
         return
     if event is InputEventMouseButton:
         if event.pressed and event.button_index == MOUSE_BUTTON_LEFT and mode == Mode.PANEL:
@@ -241,6 +282,9 @@ func _interact() -> void:
     if near_id == "gate":
         _depart_to_run()
         return
+    if near_id == "side_door":
+        _begin_side_door_leave()
+        return
     _open_panel(near_id)
 
 
@@ -253,8 +297,14 @@ func _open_panel(kind: String) -> void:
     backdrop.near_id = ""
     backdrop.shadow_attention = 1.0 if kind == "shadow" else 0.0
     if kind == "shadow":
+        _shadow_pendant_active = GameState.deaths_total >= 1 and _rng.randf() < SHADOW_PENDANT_CHANCE
         Sfx.play("warn", -18.0, 0.72)
     else:
+        if kind == "priest" and GameState.deaths_total >= 10:
+            _priest_high_alt = (_priest_high_visits % 2) == 1
+            _priest_high_visits += 1
+        else:
+            _priest_high_alt = false
         Sfx.play("offering", -12.0, 1.12)
 
 
@@ -292,7 +342,7 @@ func _confirm_priest() -> void:
     var id := str(rows[panel_index]["id"])
     if id == "none":
         GameState.set_blessing("")
-        _toast("你空着手。老祭司没有抬头。")
+        _toast("你空着手。焊坛老僧没有抬头。")
         Sfx.play("warn", -20.0, 0.85)
     else:
         GameState.set_blessing(id)
@@ -312,7 +362,7 @@ func _confirm_vendor() -> void:
         Sfx.play("warn", -20.0, 0.9)
         return
     if GameState.meta_offering < cost:
-        _toast("祭品不够，还差 %d。" % (cost - GameState.meta_offering))
+        _toast("焚值不够，还差 %d。" % (cost - GameState.meta_offering))
         Sfx.play("warn", -20.0, 0.9)
         return
     if GameState.buy_upgrade(uid):
@@ -344,19 +394,42 @@ func _leave_to_home() -> void:
     Sfx.play("door", -8.0, 1.05)
 
 
+func _begin_side_door_leave() -> void:
+    if mode != Mode.WALK:
+        return
+    mode = Mode.DOOR_FADE_OUT
+    _fade_t = 0.0
+    _door_text_t = 0.0
+    near_id = ""
+    backdrop.near_id = ""
+    backdrop.shadow_attention = 0.0
+    Sfx.play("door", -4.0, 0.85)
+
+
+func _continue_from_door_text() -> void:
+    if mode != Mode.DOOR_TEXT or _door_text_t < DOOR_TEXT_MIN_TIME:
+        return
+    Sfx.play("offering", -12.0, 0.88)
+    if debug_block_scene_change:
+        return
+    get_tree().change_scene_to_file(HOME_SCENE)
+
+
 func is_fading() -> bool:
-    return mode == Mode.FADING_HOME or mode == Mode.FADING_RUN
+    return mode == Mode.FADING_HOME or mode == Mode.FADING_RUN or mode == Mode.DOOR_FADE_OUT
 
 
 func fade_target_scene() -> String:
     if mode == Mode.FADING_RUN:
         return RUN_SCENE
-    if mode == Mode.FADING_HOME:
+    if mode == Mode.FADING_HOME or mode == Mode.DOOR_FADE_OUT or mode == Mode.DOOR_TEXT:
         return HOME_SCENE
     return ""
 
 
 func _finish_fade() -> void:
+    if debug_block_scene_change:
+        return
     var target := fade_target_scene()
     if target != "":
         get_tree().change_scene_to_file(target)
@@ -367,20 +440,20 @@ func _finish_fade() -> void:
 func panel_title() -> String:
     match panel_kind:
         "priest":
-            return "老祭司 · 领受恩典"
+            return "焊坛老僧 · 领受恩典"
         "vendor":
-            return "赎罪券小贩"
+            return "灰市执事"
         "altar":
             return "祭坛"
         "shadow":
-            return "祭坛后的影子"
+            return "废片"
     return ""
 
 
 func panel_header_right() -> String:
     match panel_kind:
         "vendor":
-            return "祭品 × %d" % GameState.meta_offering
+            return "焚值 × %d" % GameState.meta_offering
         "priest":
             return "本局恩典：" + GameState.blessing_name()
     return ""
@@ -413,73 +486,163 @@ func panel_hint() -> String:
     return "↑↓ 选择 · Enter / 点击确认 · Esc 关闭"
 
 
+func priest_opening_lines(deaths: int = -1, use_high_alt: bool = false) -> Array[String]:
+    var d := GameState.deaths_total if deaths < 0 else deaths
+    if d <= 0:
+        if GameState.blessing_id != "":
+            return ["你身上还留着「%s」的余温。要换一份吗？" % GameState.blessing_name(), "选中的恩典只在下一局生效。"]
+        return ["挑一份恩典带在身上，只能带一样。", "选中的恩典只在下一局生效。"]
+    if d == 1:
+        return [
+            "先别动。",
+            "肩上的蜡还没凉。",
+        ]
+    if d <= 4:
+        return [
+            "旧的那副，拿去填沟了。",
+            "手还是这一双。",
+        ]
+    if d <= 9:
+        return [
+            "线用掉一半了。",
+            "你先坐着。",
+        ]
+    if use_high_alt:
+        return [
+            "角落那扇门没上锁。",
+            "走的时候，把吊坠放桌上。",
+        ]
+    return [
+        "我记得你第一次坐在这里。",
+        "那时候你不怎么抖。",
+    ]
+
+
 func panel_blurb() -> Array[String]:
     match panel_kind:
         "priest":
-            var line1 := "门后不讲情面。挑一样带在身上吧——只能带一样。"
-            match arrived_kind:
-                "died":
-                    line1 = "死过一次的人，更该挑一份合身的恩典。"
-                "cleared":
-                    line1 = "这一层空了？别急着高兴，门后还有更远的路。"
-                "left":
-                    line1 = "回来就好。挑一份恩典，再进门。"
-            if GameState.blessing_id != "":
-                line1 = "你身上还留着「%s」的余温。要换一份吗？" % GameState.blessing_name()
-            return [line1, "选中的恩典只在下一局生效；再找我可以更换或清空。"]
+            return priest_opening_lines(GameState.deaths_total, _priest_high_alt)
         "vendor":
-            var vendor_line := "祭品换赎罪券，坛位 +1。买一次，受用一辈子。"
+            var vendor_line := "焚值换赎罪券，坛位 +1。固件跟着双臂走。"
             if GameState.meta_offering < 30:
-                vendor_line = "祭品不够？去门后走一趟，活着回来就有了。"
-            return [vendor_line, "赎罪券永久生效；每买一张，中央祭坛的坛位就高一层。"]
+                vendor_line = "焚值不够？去门后打一趟，记上账再来。"
+            return [vendor_line, "赎罪券永久生效；每买一张，祭坛的坛位高一层。"]
     return []
 
 
 func altar_lines() -> Array:
     var lines: Array = []
-    lines.append(["局外祭品", "× %d" % GameState.meta_offering])
+    lines.append(["局外焚值", "× %d" % GameState.meta_offering])
     lines.append(["坛位", "%d    （每买一张赎罪券，坛位 +1）" % GameState.altar_level])
     if GameState.blessing_id == "":
-        lines.append(["本局恩典", "未领 — 去找左边的老祭司"])
+        lines.append(["本局恩典", "未领 — 找旁边的焊坛老僧"])
     else:
         lines.append(["本局恩典", "%s — %s" % [GameState.blessing_name(), GameState.blessing_desc()]])
     lines.append(["赎罪券", GameState.owned_upgrades_text()])
-    lines.append(["已出发", "%d 次" % GameState.runs_started])
+    lines.append(["已出发", "%d 次    （报废 %d 具）" % [GameState.runs_started, GameState.deaths_total]])
     return lines
 
 
-func shadow_lines() -> Array[String]:
-    match arrived_kind:
-        "died":
-            return [
-                "你死了。祭坛把你吐了回来，",
-                "   又把你剩下的东西收下了。",
-                "别怕，炉子从不挑食。",
-            ]
-        "cleared":
-            return [
-                "这一层空了。可那扇门后面的东西",
-                "   不是假人。",
-                "去吧。你身上已经有了别人的味道。",
-            ]
-        "left":
-            return [
-                "你没走到头，就回来了。",
-                "没关系。能回来的人不多。",
-            ]
-    if GameState.altar_level <= 0:
+static func format_run_time(sec: float) -> String:
+    if sec < 60.0:
+        return "不到一分钟"
+    var total := int(sec)
+    var mins := total / 60
+    var secs := total % 60
+    return "%d分%02d秒" % [mins, secs]
+
+
+func should_show_face_ratio() -> bool:
+    ## 预留接口：二周目或第三章开启顺逆占比显示。
+    return debug_show_face_ratio or not GameState.endings_seen.is_empty()
+
+
+func shadow_ratio_lines(devout: int = -1, defiant: int = -1) -> Array[String]:
+    var d := GameState.last_run_devout if devout < 0 else devout
+    var f := GameState.last_run_defiant if defiant < 0 else defiant
+    var total := d + f
+    var devout_pct := 0
+    var defiant_pct := 0
+    if total > 0:
+        devout_pct = roundi(float(d) * 100.0 / float(total))
+        defiant_pct = 100 - devout_pct
+    return [
+        "顺面 %d%%，逆面 %d%%。" % [devout_pct, defiant_pct],
+        "都进同一个炉子了。",
+    ]
+
+
+func shadow_report_lines(include_ratio: bool = false) -> Array[String]:
+    var res := GameState.last_run_result
+    if res == "":
+        return []
+    if res == "door":
         return [
-            "你还没进过那扇门。",
-            "别急。我在这儿已经等了很久，",
-            "   比你记得的还要久。",
+            "这次没有数。",
+            "线是空的。",
         ]
-    if GameState.altar_level >= 3:
+    if GameState.last_run_offering == 0 and GameState.last_run_room <= 1:
         return [
-            "坛位越高，神像越像你。",
-            "等它完全像你的那天——",
-            "   你猜，站在这里的是谁？",
+            "第一间。",
+            "不到一分钟。",
+            "零。",
+        ]
+    var lines: Array[String] = [
+        "第 %d 间。" % maxi(GameState.last_run_room, 1),
+        "%s。" % format_run_time(GameState.last_run_time_sec),
+        "%d。" % GameState.last_run_offering,
+    ]
+    if GameState.last_run_room > GameState.last_run_prev_room and GameState.last_run_prev_room > 0:
+        lines.append("比上次多了一间。")
+    if include_ratio or should_show_face_ratio():
+        for rline in shadow_ratio_lines():
+            lines.append(rline)
+    return lines
+
+
+func shadow_death_lines(deaths: int = -1, force_pendant: bool = false) -> Array[String]:
+    var d := GameState.deaths_total if deaths < 0 else deaths
+    if force_pendant:
+        return [
+            "刚才我听见吊坠响了一声。",
+            "这里本来没有那种声音。",
+        ]
+    if d <= 0:
+        return []
+    if d == 1:
+        return [
+            "拖回来的时候，你的手还攥着。",
+            "现在松开了。",
+        ]
+    if d <= 4:
+        return [
+            "这次停了很久。",
+            "比上一次久。",
+        ]
+    if d <= 9:
+        return [
+            "线头露出来了。",
+            "左边。",
         ]
     return [
-        "他们习惯把打碎的东西扫进同一个炉子。",
-        "你也在扫。扫得挺高兴。",
+        "上一具的眉毛有点歪。",
+        "这一具没有。",
     ]
+
+
+func shadow_lines() -> Array[String]:
+    var report := shadow_report_lines()
+    var prog := shadow_death_lines(GameState.deaths_total, _shadow_pendant_active)
+    if report.is_empty() and prog.is_empty():
+        return [
+            "你还没进过那扇门。",
+            "门在右边。",
+        ]
+    var out: Array[String] = []
+    for line in report:
+        out.append(line)
+    if not report.is_empty() and not prog.is_empty():
+        out.append("")
+    for line in prog:
+        out.append(line)
+    return out

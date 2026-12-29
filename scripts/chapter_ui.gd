@@ -304,15 +304,19 @@ class Board extends Control:
         draw_rect(Rect2(0, 0, 480, 270), Color(0.0, 0.0, 0.0, 0.74))
         var accent := Color(0.95, 0.78, 0.46)
         var title := "第一章 · 结束"
-        var subtitle := "（占位结局 · 暂无 Boss）· 祭品已入账"
+        var subtitle := "（占位结局 · 暂无 Boss）· 焚值已记账"
+        var offering_line := "焚值 +%d 已记账" % ui.result_offering
+        var offering_font_size := 14
         if ui.result_kind == "died":
             accent = Color(0.88, 0.38, 0.32)
-            title = "你倒下了"
-            subtitle = "本局道具与灵媒清零 · 祭品仍已入账"
+            title = "躯壳报废"
+            subtitle = "残蜡与道具随旧肉清空 · 双臂与赎罪券已回收"
+            offering_line = "躯壳报废 · 双臂已回收 · 焚值 +%d 已记账" % ui.result_offering
+            offering_font_size = 11
         elif ui.result_kind == "left":
             accent = Color(0.70, 0.68, 0.64)
             title = "你离开了"
-            subtitle = "这一趟到此为止 · 祭品仍已入账"
+            subtitle = "这一趟到此为止 · 焚值仍已记账"
         var panel := Rect2(68, 60, 344, 150)
         draw_rect(Rect2(panel.position.x + 3.0, panel.position.y + 3.0, panel.size.x, panel.size.y), Color(0.0, 0.0, 0.0, 0.36))
         draw_rect(panel, Color(0.060, 0.050, 0.048, 0.985))
@@ -321,6 +325,6 @@ class Board extends Control:
         draw_string(_font, Vector2(0, 96), title, HORIZONTAL_ALIGNMENT_CENTER, 480, 24, accent)
         draw_string(_font, Vector2(0, 117), subtitle, HORIZONTAL_ALIGNMENT_CENTER, 480, 9, Color(0.72, 0.68, 0.62))
         draw_rect(Rect2(panel.position.x + 34.0, 127.0, panel.size.x - 68.0, 1.0), Color(accent.r, accent.g, accent.b, 0.35))
-        draw_string(_font, Vector2(0, 149), "祭品 +%d 已入账" % ui.result_offering, HORIZONTAL_ALIGNMENT_CENTER, 480, 14, Color(0.98, 0.92, 0.80))
-        draw_string(_font, Vector2(0, 167), "本局灵媒 × %d  ·  道具 %d 件" % [ui.result_media, ui.result_items.size()], HORIZONTAL_ALIGNMENT_CENTER, 480, 9, Color(0.64, 0.82, 0.88))
+        draw_string(_font, Vector2(0, 149), offering_line, HORIZONTAL_ALIGNMENT_CENTER, 480, offering_font_size, Color(0.98, 0.92, 0.80))
+        draw_string(_font, Vector2(0, 167), "本局残蜡 × %d  ·  道具 %d 件" % [ui.result_media, ui.result_items.size()], HORIZONTAL_ALIGNMENT_CENTER, 480, 9, Color(0.64, 0.82, 0.88))
         draw_string(_font, Vector2(0, 193), "Enter / Esc 返回大厅    R 重来一次", HORIZONTAL_ALIGNMENT_CENTER, 480, 9, Color(0.92, 0.84, 0.68))
