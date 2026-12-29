@@ -1,60 +1,103 @@
 extends Node2D
 class_name HomeBackdrop
-## 主页背景：夜色祭坛（全部用 _draw 程序绘制）。开始界面先保持简单，不再画主角立绘。
-## 负责烛火、吊炉青烟、浮尘、角落那扇没有标记的「门」的悬停表现。
+## 主页背景：极简邪教朋克（Minimalist Cult-Punk，480×270 纯程序像素绘制）。
+## 视觉核心：大面积近黑负空间 + 居中重铁链与微摆血金吊炉 + 柔和顶光锥 + 石地光池。
+## 保留左下角无标记暗门彩蛋与 Q 键顺/逆面氛围切换。
 
 const W := 480.0
 const H := 270.0
-const FLOOR_Y := 238.0
+const FLOOR_Y := 236.0
+const CENTER_X := 240.0
+## 吊炉悬挂中心高度：落在标题 Logo 下方与菜单上方之间，形成垂直仪式轴线。
+const CENSER_PIVOT_Y := 0.0
+const CENSER_LEN := 130.0
 ## 角落里那扇门的可点击区域（比门本身略大一点，方便点到）。
-const DOOR_CLICK_RECT := Rect2(10, 176, 36, 64)
+const DOOR_CLICK_RECT := Rect2(10, 174, 36, 64)
 
-const COL_GOLD := Color("e8b44a")
-const COL_EMBER := Color("ff9a4a")
-const COL_ASH := Color("c9c2b6")
+const COL_BG := Color("0b090a")
+const COL_IRON_DARK := Color("181415")
+const COL_IRON := Color("2b2325")
+const COL_IRON_HI := Color("433739")
+const COL_BONE := Color("e8dcc5")
+const COL_GOLD := Color("d4a246")
+const COL_GOLD_DIM := Color("6e5122")
+const COL_EMBER := Color("f08a3c")
+const COL_CRIMSON := Color("c93836")
+const COL_CRIMSON_BRIGHT := Color("e8564c")
+const COL_ASH := Color("9e9486")
 
 var time := 0.0
 var door_hovered := false
 var door_hover := 0.0
 var dim := 0.0
 var dim_target := 0.0
+## 主页双面彩蛋：false = 顺面（旧金/骨白），true = 逆面（暗绯红/烬白）。
+var defiant_mode := false
+var defiant_blend := 0.0
 
 var _motes: Array[Dictionary] = []
 var _smoke: Array[Dictionary] = []
 var _smoke_timer := 0.0
-var _smoke_index := -1
 
 
 func _ready() -> void:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 0x5A17
-	for i in 34:
-		var tint := COL_GOLD if rng.randf() < 0.6 else (COL_EMBER if rng.randf() < 0.6 else COL_ASH)
+	var crimson_ratio := clampf(0.10 + float(GameState.deaths_total) * 0.07, 0.10, 0.48)
+	for i in 26:
+		var roll := rng.randf()
+		var kind := "ash"
+		if roll < crimson_ratio:
+			kind = "crimson"
+		elif roll < 0.62:
+			kind = "gold"
+		elif roll < 0.80:
+			kind = "ember"
+		# 火星集中在画面中轴光锥附近，保留两侧大片安静黑底
+		var spread := rng.randfn(0.0, 72.0)
+		var px := clampf(CENTER_X + spread, 20.0, W - 20.0)
 		_motes.append({
-			"pos": Vector2(rng.randf_range(0.0, W), rng.randf_range(0.0, FLOOR_Y)),
-			"speed": rng.randf_range(4.0, 13.0),
+			"pos": Vector2(px, rng.randf_range(0.0, FLOOR_Y)),
+			"speed": rng.randf_range(4.5, 11.5),
 			"phase": rng.randf_range(0.0, TAU),
-			"sway": rng.randf_range(4.0, 12.0),
-			"size": 1.0 if rng.randf() < 0.72 else 2.0,
-			"color": tint,
-			"alpha": rng.randf_range(0.25, 0.7),
+			"sway": rng.randf_range(3.0, 8.0),
+			"size": 1.0 if rng.randf() < 0.78 else 2.0,
+			"kind": kind,
+			"alpha": rng.randf_range(0.22, 0.65),
 		})
+
+
+func _accent_color() -> Color:
+	return COL_GOLD.lerp(COL_CRIMSON, defiant_blend)
+
+
+func _ember_color() -> Color:
+	return COL_EMBER.lerp(COL_CRIMSON_BRIGHT, defiant_blend)
+
+
+func _censer_pos() -> Vector2:
+	var sway_x := sin(time * 0.75) * 3.0
+	return Vector2(CENTER_X + sway_x, CENSER_LEN)
 
 
 func _process(delta: float) -> void:
 	time += delta
 	door_hover = move_toward(door_hover, 1.0 if door_hovered else 0.0, delta * 5.0)
 	dim = move_toward(dim, dim_target, delta * 5.0)
+	defiant_blend = move_toward(defiant_blend, 1.0 if defiant_mode else 0.0, delta * 4.0)
+
 	for m in _motes:
 		var pos: Vector2 = m["pos"]
 		pos.y -= float(m["speed"]) * delta
-		pos.x += sin(time * 0.8 + float(m["phase"])) * float(m["sway"]) * delta
+		pos.x += sin(time * 0.9 + float(m["phase"])) * float(m["sway"]) * delta
 		if pos.y < -4.0:
-			pos = Vector2(fposmod(pos.x + 37.0, W), FLOOR_Y - 2.0)
+			var reset_x := CENTER_X + sin(time * 3.1 + float(m["phase"])) * 78.0
+			pos = Vector2(clampf(reset_x, 28.0, W - 28.0), FLOOR_Y - 1.0)
 		m["pos"] = pos
+
 	_smoke_timer -= delta
 	while _smoke_timer <= 0.0:
-		_smoke_timer += 0.16
+		_smoke_timer += 0.22
 		_spawn_smoke()
 	var i := _smoke.size() - 1
 	while i >= 0:
@@ -62,7 +105,7 @@ func _process(delta: float) -> void:
 		s["life"] = float(s["life"]) + delta
 		var p: Vector2 = s["pos"]
 		p.y -= float(s["rise"]) * delta
-		p.x += sin(time * 1.3 + float(s["phase"])) * float(s["sway"]) * delta
+		p.x += sin(time * 1.1 + float(s["phase"])) * float(s["sway"]) * delta
 		s["pos"] = p
 		if float(s["life"]) >= float(s["max_life"]):
 			_smoke.remove_at(i)
@@ -71,293 +114,175 @@ func _process(delta: float) -> void:
 
 
 func _spawn_smoke() -> void:
-	## 两根吊炉 + 三支祭坛蜡烛轮流冒烟。
-	var sources := [
-		Vector2(140.0 + sin(time * 0.8) * 2.0, 93.0),
-		Vector2(340.0 + sin(time * 0.8 + 1.7) * 2.0, 93.0),
-		Vector2(221.0, 205.0),
-		Vector2(240.0, 197.0),
-		Vector2(259.0, 206.0),
-	]
-	_smoke_index = (_smoke_index + 1) % sources.size()
-	var src: Vector2 = sources[_smoke_index]
-	var is_censer := _smoke_index < 2
+	var cp := _censer_pos()
 	_smoke.append({
-		"pos": src + Vector2(randf_range(-1.5, 1.5), 0.0),
+		"pos": Vector2(cp.x + randf_range(-2.0, 2.0), cp.y - 6.0),
 		"life": 0.0,
-		"max_life": randf_range(2.4, 3.6) if is_censer else randf_range(1.6, 2.4),
-		"rise": randf_range(10.0, 15.0) if is_censer else randf_range(14.0, 20.0),
-		"sway": randf_range(2.0, 6.0),
+		"max_life": randf_range(2.8, 4.2),
+		"rise": randf_range(9.0, 14.0),
+		"sway": randf_range(2.5, 5.5),
 		"phase": randf_range(0.0, TAU),
-		"radius": randf_range(1.2, 2.0) if is_censer else randf_range(1.0, 1.6),
-		"alpha": 0.30 if is_censer else 0.20,
+		"size": randf_range(2.0, 3.0),
+		"alpha": 0.14,
 	})
 
 
 func _draw() -> void:
-	_draw_wall()
-	_draw_windows()
-	_draw_censers()
+	_draw_void_and_light()
 	_draw_floor()
-	_draw_altar()
 	_draw_door()
+	_draw_chain_and_censer()
 	_draw_smoke()
 	_draw_motes()
-	_draw_vignette()
 	if dim > 0.0:
-		draw_rect(Rect2(0, 0, W, H), Color(0.0, 0.0, 0.0, 0.60 * dim))
+		draw_rect(Rect2(0, 0, W, H), Color(0.0, 0.0, 0.0, 0.68 * dim))
 
 
-# ---------------------------------------------------------------- 背景各层
+# ---------------------------------------------------------------- 空间与主光
 
-func _draw_wall() -> void:
-	draw_rect(Rect2(0, 0, W, FLOOR_Y), Color("151113"))
-	# 下半截墙面被烛火烘暖一点
-	draw_rect(Rect2(0, 150, W, FLOOR_Y - 150), Color(0.13, 0.10, 0.085, 0.55))
-	# 砖缝
-	for row in 9:
-		var y := 12.0 + row * 17.0
-		draw_rect(Rect2(0, y, W, 1), Color(0.30, 0.25, 0.22, 0.16))
-		var off := 0.0 if row % 2 == 0 else 24.0
-		for col in 12:
-			draw_rect(Rect2(off + col * 48.0, y, 1, 17), Color(0.30, 0.25, 0.22, 0.12))
-	# 墙裙线
-	draw_rect(Rect2(0, 152, W, 3), Color("2b221f"))
-	draw_rect(Rect2(0, 155, W, 1), Color("0d0b0a"))
+func _draw_void_and_light() -> void:
+	# 极暗底色
+	var bg := COL_BG.lerp(Color("0f0809"), defiant_blend)
+	draw_rect(Rect2(0, 0, W, H), bg)
 
-
-func _draw_windows() -> void:
-	_draw_side_window(57.0)
-	_draw_side_window(423.0)
-	_draw_center_window()
-
-
-func _draw_center_window() -> void:
-	# 石拱外框
-	draw_circle(Vector2(240, 72), 70.0, Color("2a211f"))
-	draw_rect(Rect2(170, 72, 140, 80), Color("2a211f"))
-	draw_circle(Vector2(240, 72), 66.0, Color("3a2e29"))
-	draw_rect(Rect2(174, 72, 132, 78), Color("3a2e29"))
-	# 内框与玻璃底
-	draw_circle(Vector2(240, 72), 62.0, Color("0f0d0e"))
-	draw_rect(Rect2(178, 72, 124, 78), Color("0f0d0e"))
-	var glass := Color("172a31")
-	draw_circle(Vector2(240, 72), 61.0, glass)
-	draw_rect(Rect2(179, 72, 122, 78), glass)
-
-	# 顶部玫瑰窗（只露出上半圆，下半会被横梁与玻璃格盖掉）
-	draw_circle(Vector2(240, 72), 45.0, Color("1d3a44"))
-	draw_circle(Vector2(240, 72), 45.0, Color("2b4c56"), false, 2.0)
-	draw_circle(Vector2(240, 72), 29.0, Color("55411f"))
-	draw_circle(Vector2(240, 72), 29.0, Color("7a5c28"), false, 2.0)
-	draw_circle(Vector2(240, 72), 14.0, Color("b8873a"))
-	draw_circle(Vector2(240, 72), 6.0, Color("ffe7a6"))
-	for k in 8:
-		var a := k * TAU / 8.0 + PI / 8.0
-		draw_line(Vector2(240, 72) + Vector2(cos(a), sin(a)) * 8.0, Vector2(240, 72) + Vector2(cos(a), sin(a)) * 44.0, Color("121011"), 2.0)
-
-	# 抹掉玫瑰窗下半，换成三扇竖长玻璃
-	draw_rect(Rect2(179, 72, 122, 78), glass)
-	var palette: Array[Color] = [
-		Color("1f3d47"), Color("244750"), Color("22203a"), Color("3a2a3e"),
-		Color("5b3a26"), Color("4d3f24"), Color("5a2b28"),
-	]
-	_glass_grid(182.0, 76.0, 31.0, 71.0, 2, 4, palette, 3)
-	_glass_grid(217.0, 76.0, 46.0, 71.0, 3, 4, palette, 11)
-	_glass_grid(267.0, 76.0, 31.0, 71.0, 2, 4, palette, 7)
-	# 横梁与竖框
-	draw_rect(Rect2(179, 70, 122, 4), Color("171214"))
-	draw_rect(Rect2(213, 74, 4, 73), Color("171214"))
-	draw_rect(Rect2(263, 74, 4, 73), Color("171214"))
-	draw_rect(Rect2(179, 74, 3, 74), Color("171214"))
-	draw_rect(Rect2(298, 74, 3, 74), Color("171214"))
-	draw_rect(Rect2(179, 147, 122, 3), Color("171214"))
-	# 窗台
-	draw_rect(Rect2(168, 150, 144, 3), Color("332925"))
-	draw_rect(Rect2(168, 150, 144, 1), Color("45372f"))
-	# 微弱的冷光
-	_fill_ellipse(Vector2(240, 84), 86.0, 70.0, Color(0.18, 0.32, 0.36, 0.05))
-
-
-func _draw_side_window(cx: float) -> void:
-	var frame := Color("261f1e")
-	draw_rect(Rect2(cx - 17, 54, 34, 96), frame)
-	draw_circle(Vector2(cx, 54), 17.0, frame)
-	draw_rect(Rect2(cx - 12, 54, 24, 90), Color("0d0b0c"))
-	draw_circle(Vector2(cx, 54), 12.0, Color("0d0b0c"))
-	var glass := Color("13242b")
-	draw_rect(Rect2(cx - 10, 54, 20, 88), glass)
-	draw_circle(Vector2(cx, 54), 10.0, glass)
-	# 顶部彩色小圆
-	draw_circle(Vector2(cx, 52), 7.0, Color("1f3a44"))
-	draw_circle(Vector2(cx, 52), 3.0, Color("8a6a34"))
-	# 玻璃格
-	var cols: Array[Color] = [Color("1f3d47"), Color("22203a"), Color("5b3a26"), Color("244750"), Color("3a2a3e")]
-	for row in 4:
-		for col in 2:
-			var tint := cols[(row * 2 + col + int(cx)) % cols.size()]
-			draw_rect(Rect2(cx - 9 + col * 10, 62 + row * 19, 8, 17), tint)
-	# 竖框与横档
-	draw_rect(Rect2(cx - 1, 60, 2, 82), Color("0d0b0c"))
-	draw_rect(Rect2(cx - 10, 61, 20, 2), Color("0d0b0c"))
-	draw_rect(Rect2(cx - 10, 80, 20, 2), Color("0d0b0c"))
-	draw_rect(Rect2(cx - 10, 99, 20, 2), Color("0d0b0c"))
-	draw_rect(Rect2(cx - 10, 118, 20, 2), Color("0d0b0c"))
-	draw_rect(Rect2(cx - 10, 137, 20, 2), Color("0d0b0c"))
-	# 窗台
-	draw_rect(Rect2(cx - 19, 149, 38, 3), Color("332925"))
-	draw_rect(Rect2(cx - 19, 149, 38, 1), Color("45372f"))
-
-
-func _glass_grid(x: float, y: float, w: float, h: float, cols: int, rows: int, palette: Array[Color], seed_value: int) -> void:
-	var cw: float = roundf(w / float(cols))
-	var ch: float = roundf(h / float(rows))
-	for r in rows:
-		for c in cols:
-			var idx: int = (seed_value * 7 + 3 + r * 5 + c * 11 + seed_value * c) % palette.size()
-			var px: float = x + roundf(float(c) * cw) + 1.0
-			var py: float = y + roundf(float(r) * ch) + 1.0
-			var pw := minf(cw - 2.0, x + w - px)
-			var ph := minf(ch - 2.0, y + h - py)
-			if pw > 0.0 and ph > 0.0:
-				draw_rect(Rect2(px, py, pw, ph), palette[idx])
-
-
-func _draw_censers() -> void:
-	_draw_censer(140.0, 0.0)
-	_draw_censer(340.0, 1.7)
-
-
-func _draw_censer(base_x: float, phase_off: float) -> void:
-	var x := base_x + sin(time * 0.8 + phase_off) * 2.0
-	var y := 0.0
-	while y < 92.0:
-		draw_rect(Rect2(x - 0.5, y, 1.5, 3.0), Color("6b5a3c"))
-		y += 5.0
-	# 香炉碗
+	# 极克制的垂直光锥：由顶部散开至地面，烘出纵深而不抢标题
+	var accent := _accent_color()
+	var sway := sin(time * 0.75) * 3.0
 	draw_colored_polygon(PackedVector2Array([
-		Vector2(x - 8, 94), Vector2(x + 8, 94), Vector2(x + 6, 105),
-		Vector2(x + 3, 107), Vector2(x - 3, 107), Vector2(x - 6, 105),
-	]), Color("7a5c2a"))
-	draw_rect(Rect2(x - 8, 93, 16, 2), Color("d2a23f"))
-	draw_rect(Rect2(x - 7, 95, 2, 7), Color("b08a4f"))
-	draw_rect(Rect2(x - 2, 107, 4, 3), Color("5c4420"))
-	# 炉火
-	var flick := 0.6 + 0.4 * sin(time * 6.0 + phase_off)
-	draw_circle(Vector2(x, 91), 7.0, Color(COL_GOLD.r, COL_GOLD.g, COL_GOLD.b, 0.10 * flick))
-	draw_circle(Vector2(x, 91), 2.2, Color("ffd27a"))
+		Vector2(CENTER_X - 24.0, 0.0),
+		Vector2(CENTER_X + 24.0, 0.0),
+		Vector2(CENTER_X + 128.0 + sway * 1.4, FLOOR_Y),
+		Vector2(CENTER_X - 128.0 + sway * 1.4, FLOOR_Y),
+	]), Color(accent.r, accent.g, accent.b, 0.028))
+
+	draw_colored_polygon(PackedVector2Array([
+		Vector2(CENTER_X - 10.0, 0.0),
+		Vector2(CENTER_X + 10.0, 0.0),
+		Vector2(CENTER_X + 74.0 + sway * 1.2, FLOOR_Y),
+		Vector2(CENTER_X - 74.0 + sway * 1.2, FLOOR_Y),
+	]), Color(accent.r, accent.g, accent.b, 0.024))
+
+	# 远处极淡的对称铁柱剪影（几乎融入黑底，只在极近处感到空间边界）
+	draw_rect(Rect2(68, 0, 8, FLOOR_Y), Color(0.08, 0.068, 0.072, 0.55))
+	draw_rect(Rect2(404, 0, 8, FLOOR_Y), Color(0.08, 0.068, 0.072, 0.55))
 
 
 func _draw_floor() -> void:
-	draw_rect(Rect2(0, FLOOR_Y, W, H - FLOOR_Y), Color("1f1815"))
-	draw_rect(Rect2(0, FLOOR_Y, W, 2), Color("4a3d33"))
-	draw_rect(Rect2(0, FLOOR_Y + 2, W, 1), Color("2a211c"))
-	# 石砖缝
-	for i in 4:
-		draw_rect(Rect2(0, FLOOR_Y + 8.0 + i * 7.0, W, 1), Color(0.42, 0.35, 0.28, 0.16))
-	for i in 16:
-		var y0 := FLOOR_Y + 3.0 if i % 2 == 0 else FLOOR_Y + 4.0
-		draw_rect(Rect2(8.0 + i * 31.0, y0, 1, 30), Color(0.42, 0.35, 0.28, 0.10))
-	# 祭坛脚下的暖光池
-	_fill_ellipse(Vector2(240, 242), 92.0, 12.0, Color(COL_GOLD.r, COL_GOLD.g, COL_GOLD.b, 0.10))
+	# 深黑石地与一条利落的单像素高光地平线
+	draw_rect(Rect2(0, FLOOR_Y, W, H - FLOOR_Y), Color("110d0e"))
+	draw_rect(Rect2(0, FLOOR_Y, W, 1), Color("2b2324"))
+	# 承接吊炉微光的地面暖光池（随吊炉缓慢平移）
+	var accent := _accent_color()
+	var cx := CENTER_X + sin(time * 0.75) * 4.5
+	var flick := 0.88 + 0.12 * sin(time * 5.2)
+	_fill_ellipse(Vector2(cx, FLOOR_Y + 3.0), 86.0, 7.0, Color(accent.r, accent.g, accent.b, 0.07 * flick))
+	_fill_ellipse(Vector2(cx, FLOOR_Y + 1.0), 42.0, 3.0, Color(accent.r, accent.g, accent.b, 0.09 * flick))
+	draw_rect(Rect2(roundf(cx - 28.0), FLOOR_Y, 56.0, 1.0), Color(accent.r, accent.g, accent.b, 0.24 * flick))
 
 
-func _draw_altar() -> void:
-	_fill_ellipse(Vector2(240, 214), 74.0, 44.0, Color(COL_GOLD.r, COL_GOLD.g, COL_GOLD.b, 0.05))
-	# 桌体
-	draw_rect(Rect2(214, 226, 52, 12), Color("2a211d"))
-	draw_rect(Rect2(216, 228, 6, 10), Color("352a24"))
-	draw_rect(Rect2(258, 228, 6, 10), Color("352a24"))
-	# 暗红桌布（下摆开叉）
-	draw_rect(Rect2(226, 227, 28, 11), Color("6e231d"))
-	draw_colored_polygon(PackedVector2Array([Vector2(233, 238), Vector2(247, 238), Vector2(240, 230)]), Color("2a211d"))
-	draw_rect(Rect2(226, 234, 6, 1), Color("c9a24a"))
-	draw_rect(Rect2(248, 234, 6, 1), Color("c9a24a"))
-	# 桌面
-	draw_rect(Rect2(210, 222, 60, 5), Color("3d302a"))
-	draw_rect(Rect2(210, 222, 60, 1), Color("5a473a"))
-	draw_rect(Rect2(210, 226, 60, 1), Color("1a1412"))
-	# 三支蜡烛
-	_draw_candle(221.0, 8.0, 0.0)
-	_draw_candle(240.0, 13.0, 1.3)
-	_draw_candle(259.0, 7.0, 2.4)
+# ---------------------------------------------------------------- 视觉焦点：铁链与血金吊炉
+
+func _draw_chain_and_censer() -> void:
+	var cp := _censer_pos()
+	var steps := 24
+	# 铁链从顶部正中垂下，穿过「祭品」两字之间，直抵吊炉环扣
+	for i in steps:
+		var t := float(i) / float(steps)
+		var lx := roundf(lerpf(CENTER_X, cp.x, t))
+		var ly := roundf(lerpf(0.0, cp.y - 10.0, t))
+		if i % 2 == 0:
+			# 正面铁环
+			draw_rect(Rect2(lx - 2.0, ly, 4.0, 4.0), COL_IRON_DARK)
+			draw_rect(Rect2(lx - 1.0, ly + 1.0, 2.0, 2.0), COL_BG)
+			draw_rect(Rect2(lx - 2.0, ly, 1.0, 3.0), COL_IRON)
+		else:
+			# 侧面铁环
+			draw_rect(Rect2(lx - 1.0, ly, 2.0, 4.0), COL_IRON)
+			draw_rect(Rect2(lx - 1.0, ly, 1.0, 2.0), COL_IRON_HI)
+
+	var x := roundf(cp.x)
+	var y := roundf(cp.y)
+	var accent := _accent_color()
+	var ember := _ember_color()
+	var flick := 0.80 + 0.20 * sin(time * 6.4)
+
+	# 炉火微弱光晕（克制、柔和，不刺眼）
+	_fill_ellipse(Vector2(x, y - 3.0), 22.0, 16.0, Color(accent.r, accent.g, accent.b, 0.09 * flick))
+	_fill_ellipse(Vector2(x, y - 4.0), 10.0, 8.0, Color(ember.r, ember.g, ember.b, 0.14 * flick))
+
+	# 三股短吊链扣住炉沿
+	draw_line(Vector2(x, y - 10), Vector2(x - 6, y - 2), COL_IRON_HI, 1.0)
+	draw_line(Vector2(x, y - 10), Vector2(x + 6, y - 2), COL_IRON_HI, 1.0)
+	draw_rect(Rect2(x - 1, y - 10, 2, 3), COL_GOLD_DIM)
+
+	# 炉内余烬火心
+	draw_rect(Rect2(x - 3, y - 4, 6, 3), ember)
+	draw_rect(Rect2(x - 2, y - 5, 4, 2), Color("ffe6a3").lerp(Color("ff9e8e"), defiant_blend))
+	draw_rect(Rect2(x - 1 + roundf(sin(time * 8.0) * 0.8), y - 6, 2, 1), Color("fff3cf").lerp(Color("ffc2b8"), defiant_blend))
+
+	# 尖底血金吊炉主体（硬边像素剪影）
+	var rim_col := COL_GOLD.lerp(Color("c95a50"), defiant_blend)
+	var body_col := Color("3b2c1a").lerp(Color("3a1a1b"), defiant_blend)
+	draw_rect(Rect2(x - 7, y - 2, 14, 2), rim_col)
+	draw_rect(Rect2(x - 6, y, 12, 3), body_col)
+	draw_rect(Rect2(x - 4, y + 3, 8, 2), body_col)
+	draw_rect(Rect2(x - 2, y + 5, 4, 2), COL_IRON_DARK)
+	draw_rect(Rect2(x - 1, y + 7, 2, 3), rim_col)
+	# 金属肋条高光
+	draw_rect(Rect2(x - 5, y, 1, 3), COL_GOLD_DIM)
+	draw_rect(Rect2(x + 4, y, 1, 3), COL_GOLD_DIM)
+	draw_rect(Rect2(x - 1, y, 2, 4), rim_col)
 
 
-func _draw_candle(x: float, h: float, phase_off: float) -> void:
-	# 铜烛台
-	draw_rect(Rect2(x - 4, 219, 9, 3), Color("7a5c2a"))
-	draw_rect(Rect2(x - 2, 216, 5, 3), Color("8a6a34"))
-	# 蜡烛与烛泪
-	draw_rect(Rect2(x - 2, 216 - h, 4, h), Color("e2d3b3"))
-	draw_rect(Rect2(x - 2, 216 - h, 1, h), Color("f6ecd4"))
-	draw_rect(Rect2(x - 2, 216 - h, 4, 1), Color("fff6e0"))
-	draw_rect(Rect2(x + 1, 216 - h + 2, 1, 4), Color("c9b896"))
-	# 火焰
-	var flame_y := 216.0 - h - 3.0 + sin(time * 9.0 + phase_off) * 1.0
-	var sway := sin(time * 11.0 + phase_off * 2.0) * 0.8
-	var glow := 0.85 + 0.15 * sin(time * 8.0 + phase_off)
-	draw_circle(Vector2(x, flame_y), 12.0, Color(COL_GOLD.r, COL_GOLD.g, COL_GOLD.b, 0.09 * glow))
-	draw_circle(Vector2(x, flame_y), 6.0, Color(COL_EMBER.r, COL_EMBER.g, COL_EMBER.b, 0.16 * glow))
-	draw_colored_polygon(PackedVector2Array([
-		Vector2(x - 1.8, flame_y + 2.0), Vector2(x + 1.8, flame_y + 2.0), Vector2(x + sway, flame_y - 4.0),
-	]), Color("ff9a3c"))
-	draw_colored_polygon(PackedVector2Array([
-		Vector2(x - 1.0, flame_y + 2.0), Vector2(x + 1.0, flame_y + 2.0), Vector2(x + sway * 0.5, flame_y - 2.0),
-	]), Color("ffe9a8"))
-
+# ---------------------------------------------------------------- 隐藏暗门（左下角彩蛋）
 
 func _draw_door() -> void:
-	## 角落那扇没有标记、没有引导的门。
-	var r := Rect2(14, 182, 24, 56)
-	# 石框
-	draw_rect(Rect2(r.position.x - 5, r.position.y - 5, r.size.x + 10, r.size.y + 5), Color("2c2421"))
-	draw_rect(Rect2(r.position.x - 5, r.position.y - 6, r.size.x + 10, 2), Color("3d322c"))
-	# 木框与门洞
-	draw_rect(r, Color("4a3828"))
-	draw_rect(Rect2(r.position.x + 1, r.position.y + 1, r.size.x - 2, r.size.y - 1), Color("2a1f18"))
-	draw_rect(Rect2(r.position.x + 4, r.position.y + 4, r.size.x - 8, r.size.y - 4), Color("090807"))
-	# 门板上的旧木纹
-	draw_rect(Rect2(r.position.x + 5, r.position.y + 5, 2, r.size.y - 6), Color(0.35, 0.28, 0.20, 0.35))
-	draw_rect(Rect2(r.position.x + 14, r.position.y + 16, 1, 26), Color(0.35, 0.28, 0.20, 0.22))
-	# 门把手
-	var knob := Color("c9a24a").lerp(Color("ffe7a6"), door_hover)
-	draw_rect(Rect2(r.position.x + 17, r.position.y + 28, 2, 2), knob)
-	# 门槛
-	draw_rect(Rect2(r.position.x - 4, FLOOR_Y - 2, r.size.x + 8, 3), Color("3a2f28"))
+	var r := Rect2(14, 180, 24, 56)
+	# 平时几乎融进左侧暗影，只有悬停时门缝与门把透出极细暖光
+	var frame_col := Color("151112").lerp(Color("2b211f"), door_hover)
+	var panel_col := Color("0f0c0d").lerp(Color("1c1514"), door_hover)
+	draw_rect(Rect2(r.position.x - 3, r.position.y - 3, r.size.x + 6, r.size.y + 3), frame_col)
+	draw_rect(r, panel_col)
+	# 门缝光（悬停渐亮）
 	if door_hover > 0.01:
-		_fill_ellipse(Vector2(26, 212), 28.0, 36.0, Color(COL_GOLD.r, COL_GOLD.g, COL_GOLD.b, 0.06 * door_hover))
-		draw_rect(Rect2(r.position.x - 5, r.position.y - 6, r.size.x + 10, r.size.y + 4), Color(COL_GOLD.r, COL_GOLD.g, COL_GOLD.b, 0.55 * door_hover), false, 1.0)
+		var accent := _accent_color()
+		_fill_ellipse(Vector2(26, 210), 22.0, 32.0, Color(accent.r, accent.g, accent.b, 0.06 * door_hover))
+		draw_rect(Rect2(r.position.x, r.position.y, 1, r.size.y), Color(accent.r, accent.g, accent.b, 0.45 * door_hover))
+		draw_rect(Rect2(r.position.x, r.position.y, r.size.x, 1), Color(accent.r, accent.g, accent.b, 0.40 * door_hover))
+	# 极小门把（平时微弱反光）
+	var knob_base := Color("3d3020")
+	var knob_hi := _accent_color()
+	draw_rect(Rect2(r.position.x + 18, r.position.y + 28, 2, 2), knob_base.lerp(knob_hi, door_hover))
 
 
-# ---------------------------------------------------------------- 粒子与后处理
+# ---------------------------------------------------------------- 烟雾与余烬
 
 func _draw_smoke() -> void:
 	for s in _smoke:
-		var life: float = s["life"]
-		var max_life: float = s["max_life"]
-		var t := clampf(life / max_life, 0.0, 1.0)
-		var alpha: float = float(s["alpha"]) * sin(PI * t)
-		var radius: float = float(s["radius"]) * (1.0 + t * 1.6)
-		draw_circle(s["pos"], radius, Color(0.78, 0.72, 0.62, alpha))
+		var t := clampf(float(s["life"]) / float(s["max_life"]), 0.0, 1.0)
+		var a := float(s["alpha"]) * sin(PI * t)
+		var sz := roundf(float(s["size"]) * (1.0 + t * 1.4))
+		var p: Vector2 = s["pos"]
+		draw_rect(Rect2(roundf(p.x - sz * 0.5), roundf(p.y - sz * 0.5), sz, sz), Color(0.76, 0.72, 0.66, a))
 
 
 func _draw_motes() -> void:
+	var gold_col := _accent_color()
+	var ember_col := _ember_color()
 	for m in _motes:
 		var p: Vector2 = m["pos"]
-		var a: float = float(m["alpha"]) * (0.65 + 0.35 * sin(time * 2.0 + float(m["phase"])))
-		var col: Color = m["color"]
+		var a: float = float(m["alpha"]) * (0.55 + 0.45 * sin(time * 2.1 + float(m["phase"])))
+		var kind: String = m["kind"]
+		var col := COL_ASH
+		if kind == "crimson":
+			col = COL_CRIMSON_BRIGHT
+		elif kind == "gold":
+			col = gold_col
+		elif kind == "ember":
+			col = ember_col
 		var sz: float = m["size"]
 		draw_rect(Rect2(roundf(p.x), roundf(p.y), sz, sz), Color(col.r, col.g, col.b, clampf(a, 0.0, 1.0)))
 
-
-func _draw_vignette() -> void:
-	draw_rect(Rect2(0, 0, W, 10), Color(0.0, 0.0, 0.0, 0.30))
-	draw_rect(Rect2(0, 0, 12, H), Color(0.0, 0.0, 0.0, 0.28))
-	draw_rect(Rect2(W - 12, 0, 12, H), Color(0.0, 0.0, 0.0, 0.28))
-	draw_rect(Rect2(0, H - 34, W, 34), Color(0.0, 0.0, 0.0, 0.22))
-
-
-# ---------------------------------------------------------------- 绘图小工具
 
 func _fill_ellipse(center: Vector2, rx: float, ry: float, color: Color, points: int = 24) -> void:
 	var pts := PackedVector2Array()
@@ -365,4 +290,3 @@ func _fill_ellipse(center: Vector2, rx: float, ry: float, color: Color, points: 
 		var a := TAU * float(i) / float(points)
 		pts.append(center + Vector2(cos(a) * rx, sin(a) * ry))
 	draw_colored_polygon(pts, color)
-
