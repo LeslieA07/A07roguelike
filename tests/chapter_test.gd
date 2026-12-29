@@ -44,7 +44,7 @@ func _key(code: int) -> InputEventKey:
 
 
 func _release_inputs() -> void:
-	for action in ["move_left", "move_right", "move_down", "jump", "dash", "attack", "guard", "skill", "switch_face", "interact", "toggle_bots"]:
+	for action in ["move_left", "move_right", "move_up", "move_down", "jump", "dash", "attack", "guard", "skill", "switch_face", "interact", "toggle_bots"]:
 		Input.action_release(action)
 
 
@@ -156,10 +156,27 @@ func _has_ground_below(chapter: Node, probe_x: float, feet_y: float) -> bool:
 		var rect: Rect2 = data
 		if probe_x >= rect.position.x and probe_x <= rect.end.x and rect.position.y >= feet_y - 0.5:
 			return true
+	for data in chapter._room.get("platforms", []):
+		var rect: Rect2 = data
+		if probe_x >= rect.position.x and probe_x <= rect.end.x and rect.position.y >= feet_y - 0.5:
+			return true
 	return false
 
 
-func _drive_right(chapter: Node, stop_x: float, max_frames: int = 1500) -> Dictionary:
+func _find_first_pit_x(chapter: Node) -> float:
+	var sorted: Array[Rect2] = []
+	for s_v in chapter._room.get("solids", []):
+		sorted.append(s_v as Rect2)
+	sorted.sort_custom(func(a: Rect2, b: Rect2) -> bool:
+		return a.position.x < b.position.x
+	)
+	for i in range(sorted.size() - 1):
+		if sorted[i + 1].position.x - sorted[i].end.x >= 32.0:
+			return (sorted[i].end.x + sorted[i + 1].position.x) * 0.5
+	return -1.0
+
+
+func _drive_right(chapter: Node, stop_x: float, max_frames: int = 1600) -> Dictionary:
 	var player = chapter._player
 	var jump_frames := 0
 	var jumps := 0
@@ -177,6 +194,12 @@ func _drive_right(chapter: Node, stop_x: float, max_frames: int = 1500) -> Dicti
 				# 可变跳高后，跑图驱动要像真人一样按住跳跃键跳满；3 帧是刚离地的短跳。
 				jump_frames = 20
 				jumps += 1
+		elif not player.is_on_floor() and jump_frames == 0 and player.velocity.y > 40.0 and player.air_jumps_left() > 0:
+			var feet_air: float = player.position.y + 17.0
+			if not _has_ground_below(chapter, player.position.x + 14.0, feet_air) or player.is_on_wall():
+				Input.action_press("jump")
+				jump_frames = 14
+				jumps += 1
 		await get_tree().physics_frame
 		frames += 1
 		if jump_frames > 0:
@@ -187,10 +210,10 @@ func _drive_right(chapter: Node, stop_x: float, max_frames: int = 1500) -> Dicti
 	return {"x": player.position.x, "frames": frames, "jumps": jumps}
 
 
-func _finish_room_check(chapter: Node, room_after: int, width_after: float) -> void:
+func _finish_room_check(chapter: Node, room_after: int, min_width_after: float) -> void:
 	chapter._unhandled_input(_key(KEY_F))
 	await _wait_physics(2)
-	_check(chapter.room_index == room_after and chapter.room_width() == width_after, "按 F 进入下一间（room_index=%d，宽 %.0f）" % [room_after, width_after])
+	_check(chapter.room_index == room_after and chapter.room_width() >= min_width_after, "按 F 进入下一间（room_index=%d，宽 %.0f）" % [room_after, chapter.room_width()])
 
 
 # ───────────────────────── 流程测试 ─────────────────────────
@@ -202,8 +225,11 @@ func _test_chapter_flow() -> void:
 	var ui = chapter._ui
 
 	_check(chapter.room_index == 0 and chapter.current_phase_name() == "combat", "第一章从第 1 间战斗房开始")
-	_check(chapter.get_enemies().size() == 7, "战斗房 1 有 7 个敌人（数量加量）")
-	_check(chapter.room_width() == 1120.0 and player.position.x < 60.0, "战斗房 1 宽 1120、玩家从左端出生")
+	var r0_count: int = chapter.get_enemies().size()
+	var r0_width: float = chapter.room_width()
+	_check(r0_count >= 6 and r0_count <= 8, "战斗房 1 按槽位生成 6~8 个敌人（实际 %d）" % r0_count)
+	_check(r0_width >= 880.0 and player.position.x < 60.0, "战斗房 1 为 Chunk 随机拼接宽房（%.0f）、玩家从左端出生" % r0_width)
+	_check(chapter._platforms.size() >= 1 and chapter._ladders.size() >= 1, "战斗房 1 实例化了单向薄平台（%d）与梯子（%d）" % [chapter._platforms.size(), chapter._ladders.size()])
 	_check(GameState.fire_enabled and GameState.spirit_media == 0 and GameState.run_items.is_empty(), "进章后开启火力并重置本局灵媒/道具")
 	_check(player.is_on_floor() and player.hp == 100, "玩家落在起始地面、满血")
 	_check(canvas.show_bots_chip == false, "章节 HUD 隐藏假人定身提示条")
@@ -219,29 +245,31 @@ func _test_chapter_flow() -> void:
 
 	# 镜头横向跟随滚动并被边界夹住。
 	var scroll_ok := true
-	for probe_x in [600.0, 720.0, 820.0]:
+	for frac: float in [0.40, 0.55, 0.68]:
+		var probe_x: float = roundf(r0_width * frac)
 		player.position = Vector2(probe_x, 221.0)
 		player.velocity = Vector2.ZERO
 		await get_tree().process_frame
 		await get_tree().process_frame
 		if not _near(chapter._camera.position.x, probe_x, 0.01):
 			scroll_ok = false
-	player.position = Vector2(1050.0, 189.0)
+	var exit_y0: float = float(chapter._room.get("exit_y", 238.0))
+	player.position = Vector2(r0_width - 50.0, exit_y0 - 17.0)
 	player.velocity = Vector2.ZERO
+	await _wait_physics(2)
 	await get_tree().process_frame
-	await get_tree().process_frame
-	_check(scroll_ok, "横向滚动：镜头 x 跟随玩家（600 / 720 / 820）")
-	_check(_near(chapter._camera.position.x, 880.0, 0.01), "横向滚动：右侧镜头夹在 1120-240=880")
-	_check(player.is_on_floor() and player.position.y < 200.0, "战斗房 1 末端高台把玩家垫高 32px")
+	_check(scroll_ok, "横向滚动：镜头 x 跟随玩家中段坐标")
+	_check(_near(chapter._camera.position.x, r0_width - 240.0, 0.01), "横向滚动：右侧镜头夹在 %.0f-240=%.0f" % [r0_width, r0_width - 240.0])
+	_check(player.is_on_floor(), "战斗房 1 出口收尾段可稳定站立")
 
-	# 真实输入跑图：台阶、深坑都靠跳跃通过。
+	# 真实输入跑图：台阶、深坑都靠跳跃/二段跳通过。
 	chapter._enter_room(0)
 	await _wait_physics(2)
 	_freeze(chapter)
 	player = chapter._player
-	var run0: Dictionary = await _drive_right(chapter, 1102.0)
-	_check(run0["x"] >= 1090.0, "战斗房 1 真实跑图可达最右侧出口区（x=%.1f）" % run0["x"])
-	_check(run0["jumps"] >= 4, "战斗房 1 途中需要多次起跳（%d 次）" % run0["jumps"])
+	var run0: Dictionary = await _drive_right(chapter, r0_width - 18.0)
+	_check(run0["x"] >= r0_width - 30.0, "战斗房 1 真实跑图可达最右侧出口区（x=%.1f / %.0f）" % [run0["x"], r0_width])
+	_check(run0["jumps"] >= 1, "战斗房 1 途中需要起跳跨过地形（%d 次）" % run0["jumps"])
 	_check(player.hp == 100, "战斗房 1 跑图未坠落受伤")
 	chapter._try_exit()
 	_check(chapter.room_index == 0 and chapter.current_phase_name() == "combat", "未清场时出口不生效")
@@ -253,7 +281,7 @@ func _test_chapter_flow() -> void:
 	_check(player.hp == 100, "清场不会回血")
 	await get_tree().process_frame
 	_check(ui.prompt_text().contains("进入下一间"), "清场并站在出口内后出现 F 提示")
-	await _finish_room_check(chapter, 1, 1200.0)
+	await _finish_room_check(chapter, 1, 1000.0)
 	var room1_enemies = chapter.get_enemies()
 	var melee_count := 0
 	var ranged_count := 0
@@ -262,29 +290,31 @@ func _test_chapter_flow() -> void:
 			ranged_count += 1
 		else:
 			melee_count += 1
-	_check(room1_enemies.size() == 9 and melee_count == 5 and ranged_count == 4, "战斗房 2 有 9 个敌人（5 近战 + 4 远程）")
+	_check(room1_enemies.size() >= 8 and room1_enemies.size() <= 10 and melee_count >= 2 and ranged_count >= 1, "战斗房 2 生成 8~10 个混合近远程敌人（%d 近战 + %d 远程）" % [melee_count, ranged_count])
 	_check(player.position.x < 60.0 and player.hp == 100, "换房后玩家从左端出生、保留生命")
 	_check(_near(chapter._camera.position.x, 240.0, 0.01), "换房后镜头回到新房间左边界")
 
 	_freeze(chapter)
-	var run1: Dictionary = await _drive_right(chapter, 1182.0)
-	_check(run1["x"] >= 1170.0, "战斗房 2 真实跑图可达最右侧出口区（x=%.1f）" % run1["x"])
-	_check(run1["jumps"] >= 4, "战斗房 2 的两段深坑与台阶都需要起跳（%d 次）" % run1["jumps"])
+	var r1_width: float = chapter.room_width()
+	var run1: Dictionary = await _drive_right(chapter, r1_width - 18.0)
+	_check(run1["x"] >= r1_width - 30.0, "战斗房 2 真实跑图可达最右侧出口区（x=%.1f / %.0f）" % [run1["x"], r1_width])
+	_check(run1["jumps"] >= 1, "战斗房 2 的深坑与台阶都需要起跳（%d 次）" % run1["jumps"])
 	_check(player.hp == 100, "战斗房 2 跑图未坠落受伤")
 	_kill_all(chapter)
 	_check(chapter.current_phase_name() == "cleared" and GameState.spirit_media == 10, "战斗房 2 清场：奖励 5 灵媒（累计 10）")
 	await get_tree().process_frame
-	await _finish_room_check(chapter, 2, 1152.0)
+	await _finish_room_check(chapter, 2, 1000.0)
 	var elite_room_enemies = chapter.get_enemies()
 	var gold_count := 0
 	for enemy in elite_room_enemies:
 		if enemy.elite:
 			gold_count += 1
-	_check(elite_room_enemies.size() == 9 and gold_count == 2, "精英房有 9 个敌人，其中 2 个精英")
+	_check(elite_room_enemies.size() >= 8 and elite_room_enemies.size() <= 10 and gold_count == 2, "精英房生成 8~10 个敌人且恰有 2 个精英（共 %d，精英 %d）" % [elite_room_enemies.size(), gold_count])
 	_freeze(chapter)
-	var run2: Dictionary = await _drive_right(chapter, 1134.0)
-	_check(run2["x"] >= 1122.0, "精英房真实跑图可达最右侧出口区（x=%.1f）" % run2["x"])
-	_check(run2["jumps"] >= 4, "精英房的同高断桥与阶梯都需要起跳（%d 次）" % run2["jumps"])
+	var r2_width: float = chapter.room_width()
+	var run2: Dictionary = await _drive_right(chapter, r2_width - 18.0)
+	_check(run2["x"] >= r2_width - 30.0, "精英房真实跑图可达最右侧出口区（x=%.1f / %.0f）" % [run2["x"], r2_width])
+	_check(run2["jumps"] >= 1, "精英房地形需要起跳通过（%d 次）" % run2["jumps"])
 	_check(player.hp == 100, "精英房跑图未坠落受伤")
 	_kill_all(chapter)
 	_check(chapter.current_phase_name() == "reward", "精英房清场后直接进入奖励三选一（无 Boss）")
@@ -840,7 +870,9 @@ func _test_falls_and_settlement() -> void:
 	var player = chapter._player
 	var canvas = chapter._hud.get_child(0)
 	_check(player.position.x < 60.0 and player.hp == 100, "坠落测试从起点开始")
-	player.position = Vector2(860.0, 200.0)
+	var pit_x := _find_first_pit_x(chapter)
+	_check(pit_x > 0.0, "坠落测试：随机房间包含真实深坑（x=%.1f）" % pit_x)
+	player.position = Vector2(pit_x, 200.0)
 	player.velocity = Vector2.ZERO
 	for i in 100:
 		await get_tree().physics_frame
@@ -852,7 +884,7 @@ func _test_falls_and_settlement() -> void:
 	await _wait_physics(2)
 	_check(canvas.hp_lag_ratio() >= 0.0, "坠落扣血后 HUD 仍正常工作")
 	player.hp = 5
-	player.position = Vector2(860.0, 200.0)
+	player.position = Vector2(pit_x, 200.0)
 	player.velocity = Vector2.ZERO
 	for i in 120:
 		await get_tree().physics_frame

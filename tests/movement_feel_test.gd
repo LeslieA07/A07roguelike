@@ -45,18 +45,22 @@ func _wait_physics(frames: int) -> void:
 
 
 func _release_inputs() -> void:
-	for action in ["move_left", "move_right", "move_down", "jump", "dash", "attack", "guard", "skill", "switch_face", "interact", "toggle_bots"]:
+	for action in ["move_left", "move_right", "move_up", "move_down", "jump", "dash", "attack", "guard", "skill", "switch_face", "interact", "toggle_bots"]:
 		Input.action_release(action)
 
 
 func _run() -> void:
 	_backup_save()
 	_test_down_key_mapping()
+	_test_up_key_mapping()
 	await _test_variable_jump_and_apex()
 	await _test_coyote_time()
+	await _test_double_jump()
 	await _test_jump_buffer()
 	await _test_fall_gravity_and_fast_fall()
 	await _test_corner_correction()
+	await _test_oneway_platform_drop_through()
+	await _test_ladder_climbing()
 	await _clear_stage()
 	await _test_cliff_respawn()
 	_release_inputs()
@@ -86,6 +90,42 @@ func _add_solid(rect: Rect2) -> void:
 	collision.position = rect.position + rect.size * 0.5
 	body.add_child(collision)
 	_stage.add_child(body)
+
+
+func _add_platform(rect: Rect2) -> StaticBody2D:
+	var body := StaticBody2D.new()
+	body.collision_layer = 2
+	body.collision_mask = 0
+	body.position = rect.position + rect.size * 0.5
+	var shape := RectangleShape2D.new()
+	shape.size = rect.size
+	var collision := CollisionShape2D.new()
+	collision.shape = shape
+	collision.one_way_collision = true
+	collision.one_way_collision_margin = 4.0
+	body.add_child(collision)
+	_stage.add_child(body)
+	return body
+
+
+func _add_ladder(center_x: float, top_y: float, bottom_y: float, width: float = 18.0) -> Area2D:
+	var h := maxf(bottom_y - top_y, 8.0)
+	var area := Area2D.new()
+	area.collision_layer = 4
+	area.collision_mask = 0
+	area.monitoring = false
+	area.monitorable = true
+	area.position = Vector2(center_x, top_y + h * 0.5)
+	area.set_meta("ladder_x", center_x)
+	area.set_meta("ladder_top", top_y)
+	area.set_meta("ladder_bottom", bottom_y)
+	var shape := RectangleShape2D.new()
+	shape.size = Vector2(width, h)
+	var collision := CollisionShape2D.new()
+	collision.shape = shape
+	area.add_child(collision)
+	_stage.add_child(area)
+	return area
 
 
 func _make_stage(solids: Array[Rect2], spawn: Vector2, settle_frames: int = 5) -> Player:
@@ -127,6 +167,22 @@ func _test_down_key_mapping() -> void:
 					has_down = true
 	_check(has_s, "速降 S 键已绑定到 move_down")
 	_check(has_down, "速降 ↓ 键已绑定到 move_down")
+
+
+func _test_up_key_mapping() -> void:
+	var has_w := false
+	var has_up := false
+	_check(InputMap.has_action("move_up"), "输入表包含 move_up 动作")
+	if InputMap.has_action("move_up"):
+		for event in InputMap.action_get_events("move_up"):
+			if event is InputEventKey:
+				var key := event as InputEventKey
+				if key.physical_keycode == KEY_W or key.keycode == KEY_W:
+					has_w = true
+				if key.physical_keycode == KEY_UP or key.keycode == KEY_UP:
+					has_up = true
+	_check(has_w, "上梯 W 键已绑定到 move_up")
+	_check(has_up, "上梯 ↑ 键已绑定到 move_up")
 
 
 # ───────────────────────── 变高、切断、顶点悬停 ─────────────────────────
@@ -216,7 +272,7 @@ func _average(values: Array[float]) -> float:
 
 # ───────────────────────── 土狼时间 ─────────────────────────
 
-func _coyote_try(extra_wait_frames: int) -> Dictionary:
+func _coyote_try(extra_wait_frames: int, preset_air_jumps: int = Player.MAX_AIR_JUMPS) -> Dictionary:
 	var solids: Array[Rect2] = [Rect2(0.0, 200.0, 200.0, 60.0), Rect2(-100.0, 620.0, 700.0, 60.0)]
 	var player := await _make_stage(solids, Vector2(120.0, 183.0))
 	Input.action_press("move_right")
@@ -225,6 +281,7 @@ func _coyote_try(extra_wait_frames: int) -> Dictionary:
 		await _step()
 		if not player.is_on_floor():
 			left_tick = player._physics_tick
+			player._air_jumps_left = preset_air_jumps
 			break
 	Input.action_release("move_right")
 	if left_tick < 0:
@@ -237,19 +294,104 @@ func _coyote_try(extra_wait_frames: int) -> Dictionary:
 	var jump_tick := player._physics_tick
 	var jumped: bool = player.velocity.y < -250.0 and not player.is_on_floor()
 	var vy := player.velocity.y
+	var air_left := player.air_jumps_left()
 	Input.action_release("jump")
 	await _wait_physics(2)
-	return {"left": true, "jumped": jumped, "air_frames_before_try": jump_tick - left_tick, "vy": vy}
+	return {"left": true, "jumped": jumped, "air_frames_before_try": jump_tick - left_tick, "vy": vy, "air_left": air_left}
 
 
 func _test_coyote_time() -> void:
-	var within := await _coyote_try(4)
-	var expired := await _coyote_try(5)
+	var within := await _coyote_try(4, Player.MAX_AIR_JUMPS)
+	var expired_with_dj := await _coyote_try(5, Player.MAX_AIR_JUMPS)
+	var expired_no_dj := await _coyote_try(5, 0)
 	_check(bool(within.get("left", false)), "土狼测试：角色实际走出平台边缘")
-	_check(bool(within.get("jumped", false)), "离开平台后的 0.1 秒内（第 %d 个离地帧）仍能起跳" % (int(within.get("air_frames_before_try", -1)) + 1))
+	_check(bool(within.get("jumped", false)), "离开平台后的 0.1 秒内（第 %d 个离地帧）仍能地面/土狼起跳" % (int(within.get("air_frames_before_try", -1)) + 1))
 	_check(int(within.get("air_frames_before_try", -1)) == Player.COYOTE_TICKS - 1, "土狼窗口边界：离地第 %d 个物理帧仍能起跳" % Player.COYOTE_TICKS)
-	_check(bool(expired.get("left", false)) and not bool(expired.get("jumped", true)), "超过 0.1 秒土狼窗口后再按跳不会凭空二段跳")
-	_check(int(expired.get("air_frames_before_try", -1)) == Player.COYOTE_TICKS, "土狼窗口边界：离地第 %d 个物理帧（超过 0.1 秒）已不能起跳" % (Player.COYOTE_TICKS + 1))
+	_check(int(within.get("air_left", -1)) == Player.MAX_AIR_JUMPS and float(within.get("vy", 0.0)) < -350.0, "土狼时间内起跳走一段跳，不误扣二段跳次数")
+	_check(bool(expired_with_dj.get("left", false)) and bool(expired_with_dj.get("jumped", false)) and int(expired_with_dj.get("air_left", -1)) == 0, "超过 0.1 秒土狼窗口后的空中按跳才消耗二段跳次数")
+	_check(float(expired_with_dj.get("vy", 0.0)) > -355.0 and float(expired_with_dj.get("vy", 0.0)) < -290.0, "超土狼窗口后的空中起跳使用二段跳初速（DOUBLE_JUMP_VELOCITY）")
+	_check(bool(expired_no_dj.get("left", false)) and not bool(expired_no_dj.get("jumped", true)), "二段跳已用完且超过土狼窗口后不能凭空再跳")
+	_check(int(expired_no_dj.get("air_frames_before_try", -1)) == Player.COYOTE_TICKS, "土狼窗口边界：离地第 %d 个物理帧（超过 0.1 秒）土狼窗口已过期" % (Player.COYOTE_TICKS + 1))
+
+
+# ───────────────────────── 二段跳（含下降重置顶点滞空 / 刷新） ─────────────────────────
+
+func _test_double_jump() -> void:
+	var solids: Array[Rect2] = [Rect2(-100.0, 360.0, 600.0, 80.0)]
+	var player := await _make_stage(solids, Vector2(100.0, 343.0))
+	var ladder := _add_ladder(200.0, 260.0, 360.0, 18.0)
+	_check(ladder != null and player.air_jumps_left() == Player.MAX_AIR_JUMPS, "二段跳测试：落地初始拥有 1 次空中二段跳")
+
+	# 1. 一段满跳进入下降途中再按二段跳：验证可触发、产生气环反馈、重置一次顶点滞空、不能三段跳。
+	var start_y := player.position.y
+	var min_y := start_y
+	Input.action_press("jump")
+	var fell_into_descent := false
+	for i in range(45):
+		await _step()
+		min_y = minf(min_y, player.position.y)
+		if i > 10 and player.velocity.y > 40.0:
+			fell_into_descent = true
+			break
+	var single_peak := start_y - min_y
+	Input.action_release("jump")
+	await _step()
+	_check(fell_into_descent and player.air_jumps_left() == 1, "一段跳自然越过顶点进入下降段，尚未消耗二段跳")
+
+	var vy_before_dj := player.velocity.y
+	var y_before_dj := player.position.y
+	Input.action_press("jump")
+	await _step()
+	var vy_after_dj := player.velocity.y
+	var fx_active := player.double_jump_fx_active()
+	var dj_apex_deltas: Array[float] = []
+	var dj_min_y := y_before_dj
+	var prev_vy := vy_after_dj
+	for i in range(36):
+		await _step()
+		dj_min_y = minf(dj_min_y, player.position.y)
+		if prev_vy < 0.0 and absf(prev_vy) < Player.APEX_HANG_SPEED and player.velocity.y < 0.0:
+			dj_apex_deltas.append(player.velocity.y - prev_vy)
+		prev_vy = player.velocity.y
+		if player.velocity.y > 80.0:
+			break
+	Input.action_release("jump")
+	var dt := 1.0 / float(Engine.physics_ticks_per_second)
+	var dj_apex_avg := _average(dj_apex_deltas)
+	print("      [数据] 下降途中二段跳：触发前 vy=%.1f，触发后 vy=%.1f，二段净升=%.2fpx，顶点半重力帧=%d(avg=%.2f)" % [
+		vy_before_dj, vy_after_dj, y_before_dj - dj_min_y, dj_apex_deltas.size(), dj_apex_avg,
+	])
+	_check(vy_before_dj > 0.0 and vy_after_dj < -280.0 and player.air_jumps_left() == 0, "下降途中可触发二段跳并消耗唯一空中跳跃次数")
+	_check(fx_active, "触发二段跳时激活像素气环/尘埃反馈")
+	_check(y_before_dj - dj_min_y > 32.0 and single_peak > 48.0, "二段跳提供明显额外高度（>32px）")
+	_check(dj_apex_deltas.size() >= 6 and _near(dj_apex_avg, Player.GRAVITY * Player.APEX_HANG_GRAVITY_MULT * dt, 0.6), "二段跳重置一次顶点滞空（APEX_HANG 半重力生效）")
+
+	# 空中尝试三段跳应无效
+	await _step()
+	var vy_before_third := player.velocity.y
+	Input.action_press("jump")
+	await _step()
+	var third_jumped := player.velocity.y < vy_before_third - 50.0
+	Input.action_release("jump")
+	_check(not third_jumped and player.air_jumps_left() == 0, "二段跳消耗后空中再按跳不会触发三段跳")
+
+	# 落地后刷新二段跳次数
+	for i in range(60):
+		await _step()
+		if player.is_on_floor():
+			break
+	_check(player.is_on_floor() and player.air_jumps_left() == Player.MAX_AIR_JUMPS, "落地后自动刷新二段跳次数")
+
+	# 空中耗尽二段跳后贴近梯子按上：上梯立即刷新二段跳次数
+	player.position = Vector2(200.0, 305.0)
+	player.velocity = Vector2(0.0, 20.0)
+	await _step()
+	player._air_jumps_left = 0
+	Input.action_press("move_up")
+	await _step()
+	Input.action_release("move_up")
+	_check(player.is_climbing() and player.air_jumps_left() == Player.MAX_AIR_JUMPS, "空中抓梯进入攀爬时刷新二段跳次数")
+	_release_inputs()
 
 
 # ───────────────────────── 落地缓冲 ─────────────────────────
@@ -258,12 +400,14 @@ func _buffered_landing_try(drop_height: float, hold_frames: int, press_after_fal
 	var solids: Array[Rect2] = [Rect2(-100.0, 300.0, 500.0, 80.0)]
 	var player := await _make_stage(solids, Vector2(100.0, 283.0))
 	var land_y := player.position.y
-	# 把已稳定站立的角色抬到空中，先真实下落若干帧让土狼窗口自然过期，再提前按跳。
+	# 把已稳定站立的角色抬到空中，先真实下落若干帧让土狼窗口自然过期并已用完空中二段跳，再提前按跳测试落地缓冲。
 	player.position.y = land_y - drop_height
 	player.velocity = Vector2(0.0, 1.0)
+	player._air_jumps_left = 0
 	# 原地抬升且速度为零时引擎会保留旧的着地状态，给一点向下速度让 is_on_floor 刷新。
 	for i in range(press_after_fall_frames):
 		await _step()
+	player._air_jumps_left = 0
 	var airborne_on_press := not player.is_on_floor() and player.velocity.y > 0.0
 	var coyote_expired_on_press := player._physics_tick > player._coyote_until_tick
 	Input.action_press("jump")
@@ -402,6 +546,198 @@ func _test_corner_correction() -> void:
 	_check(bool(blocked["on_floor"]), "顶到宽天花板后正常落回地面")
 
 
+# ───────────────────────── 单向薄平台与下穿 ─────────────────────────
+
+func _test_oneway_platform_drop_through() -> void:
+	var solids: Array[Rect2] = [Rect2(-100.0, 320.0, 600.0, 80.0)]
+	var player := await _make_stage(solids, Vector2(120.0, 303.0))
+	var plat_rect := Rect2(60.0, 276.0, 160.0, 6.0)
+	_add_platform(plat_rect)
+	await _wait_physics(2)
+
+	# 1. 从下方起跳穿过薄平台并落到顶面（顶面 y=276，站立中心 y=259）。
+	Input.action_press("jump")
+	for i in range(24):
+		await _step()
+	Input.action_release("jump")
+	for i in range(30):
+		await _step()
+		if player.is_on_floor():
+			break
+	_check(player.is_on_floor() and _near(player.position.y, 276.0 - 17.0, 0.8), "从薄平台下方起跳可向上穿过并稳稳站上顶面")
+
+	# 2. 只按住 move_down 不按 jump 不会自动下穿。
+	Input.action_press("move_down")
+	await _wait_physics(8)
+	_check(player.is_on_floor() and _near(player.position.y, 276.0 - 17.0, 0.8), "站在薄平台上只按 S/↓（不按跳）不下穿")
+
+	# 3. 踩在薄平台上按 move_down + jump：临时关闭 layer 2 mask 下穿，安全落到实心地面且随后 mask 恢复。
+	Input.action_press("jump")
+	await _step()
+	var mask_disabled_during_drop := not player.get_collision_mask_value(Player.LAYER_ONEWAY_BIT)
+	var solid_still_enabled := player.get_collision_mask_value(Player.LAYER_SOLID_BIT)
+	Input.action_release("jump")
+	for i in range(28):
+		await _step()
+		if player.position.y > 295.0 and player.is_on_floor():
+			break
+	Input.action_release("move_down")
+	await _wait_physics(15)
+	_check(mask_disabled_during_drop and solid_still_enabled, "薄平台下穿时仅关闭 layer 2 掩码，layer 1 实心碰撞始终保持开启")
+	_check(player.is_on_floor() and _near(player.position.y, 320.0 - 17.0, 0.8), "下穿薄平台后稳稳落在下方实心地面，未穿地")
+	_check(player.get_collision_mask_value(Player.LAYER_ONEWAY_BIT), "下穿定时器结束后自动恢复 layer 2 薄平台碰撞掩码")
+
+	# 4. 站在实心地面上按 move_down + jump：绝不穿进底部实心地面。
+	var floor_y := player.position.y
+	Input.action_press("move_down")
+	Input.action_press("jump")
+	await _step()
+	var mask_on_solid := player.get_collision_mask_value(Player.LAYER_ONEWAY_BIT)
+	var min_y_below := player.position.y
+	for i in range(12):
+		await _step()
+		min_y_below = maxf(min_y_below, player.position.y)
+	Input.action_release("jump")
+	Input.action_release("move_down")
+	_check(mask_on_solid and min_y_below <= floor_y + 1.0, "踩在实心地面上按 S/↓+空格 绝不触发下穿或陷入实心地面")
+
+
+# ───────────────────────── 梯子攀爬与防黏连 ─────────────────────────
+
+func _test_ladder_climbing() -> void:
+	var solids: Array[Rect2] = [Rect2(-100.0, 320.0, 600.0, 80.0)]
+	var player := await _make_stage(solids, Vector2(146.0, 303.0))
+	var top_y := 240.0
+	var bottom_y := 320.0
+	_add_platform(Rect2(90.0, top_y, 130.0, 6.0))
+	_add_ladder(150.0, top_y, bottom_y, 18.0)
+	await _wait_physics(2)
+
+	# 1. 重叠梯子按 move_up 进入攀爬：水平吸附到中心 150、重力归零、匀速向上。
+	Input.action_press("move_up")
+	await _step()
+	_check(player.is_climbing() and _near(player.position.x, 150.0, 0.2), "重叠梯子按 W/↑ 进入攀爬并水平吸附到梯子中心")
+	var y_after_1 := player.position.y
+	await _wait_physics(10)
+	var climbed_dy := y_after_1 - player.position.y
+	_check(player.is_climbing() and climbed_dy > 14.0 and climbed_dy < 22.0, "攀爬期间重力归零、按匀速向上移动（10 帧上升 %.1fpx）" % climbed_dy)
+
+	# 2. 松开按键悬停在梯子上不下坠。
+	Input.action_release("move_up")
+	var hover_y := player.position.y
+	await _wait_physics(8)
+	_check(player.is_climbing() and _near(player.position.y, hover_y, 0.05), "攀爬松手后重力归零悬停在梯子上不下坠")
+
+	# 3. 继续按住 move_up 爬到顶端，自动站上齐平薄平台且继续按住 move_up 零抖动。
+	Input.action_press("move_up")
+	for i in range(60):
+		await _step()
+		if not player.is_climbing():
+			break
+	var stood_y := player.position.y
+	var stable_on_top := not player.is_climbing() and player.is_on_floor() and _near(stood_y, top_y - 17.0, 0.8)
+	var max_jitter := 0.0
+	var stayed_standing := true
+	for i in range(12):
+		await _step()
+		if player.is_climbing() or not player.is_on_floor():
+			stayed_standing = false
+		max_jitter = maxf(max_jitter, absf(player.position.y - stood_y))
+	Input.action_release("move_up")
+	_check(stable_on_top, "爬到梯子顶端自动站上齐平薄平台（y=%.1f）" % stood_y)
+	_check(stayed_standing and max_jitter < 0.2, "站上梯顶后继续按住 W/↑ 保持稳立不抖动（抖动=%.3fpx）" % max_jitter)
+
+	# 4. 在梯顶齐平薄平台上按 move_down 进入梯子向下爬，爬到底端自动退出落地。
+	await _wait_physics(10)
+	Input.action_press("move_down")
+	await _step()
+	_check(player.is_climbing() and player.position.y > top_y - 17.0, "站在梯顶齐平薄平台上按 S/↓ 可向下进入攀爬")
+	for i in range(70):
+		await _step()
+		if not player.is_climbing():
+			break
+	Input.action_release("move_down")
+	_check(not player.is_climbing() and player.is_on_floor() and _near(player.position.y, bottom_y - 17.0, 0.8), "向下爬到梯子底端自动退出攀爬并稳稳落地")
+
+	# 5. 战斗防黏连：攀爬中按 jump（顺便起跳）、attack、dash、switch_face、interact、受击均立即脱离梯子。
+	# 5a. jump 脱离并起跳
+	await _wait_physics(10)
+	Input.action_press("move_up")
+	await _wait_physics(8)
+	Input.action_release("move_up")
+	_check(player.is_climbing(), "防黏连前置：再次进入攀爬态")
+	Input.action_press("jump")
+	await _step()
+	var jump_detached := not player.is_climbing() and player.velocity.y < -300.0
+	Input.action_release("jump")
+	_check(jump_detached, "攀爬中按跳跃立即脱离梯子并给一次起跳")
+
+	# 5b. attack 脱离并出招
+	for i in range(40):
+		await _step()
+		if player.is_on_floor():
+			break
+	await _wait_physics(10)
+	player.position = Vector2(150.0, 285.0)
+	Input.action_press("move_up")
+	await _wait_physics(2)
+	Input.action_release("move_up")
+	Input.action_press("attack")
+	await _step()
+	var attack_detached := not player.is_climbing() and player.state == Player.State.ATTACK
+	Input.action_release("attack")
+	_check(attack_detached, "攀爬中按攻击立即脱离梯子并出招，不黏连")
+
+	# 5c. dash 脱离
+	await _wait_physics(25)
+	player.position = Vector2(150.0, 285.0)
+	Input.action_press("move_up")
+	await _wait_physics(2)
+	Input.action_release("move_up")
+	Input.action_press("dash")
+	await _step()
+	var dash_detached := not player.is_climbing() and player.state == Player.State.DASH
+	Input.action_release("dash")
+	_check(dash_detached, "攀爬中按冲刺立即脱离梯子并冲刺")
+
+	# 5d. switch_face 脱离
+	await _wait_physics(20)
+	player.position = Vector2(150.0, 285.0)
+	player._switch_cd = 0.0
+	Input.action_press("move_up")
+	await _wait_physics(2)
+	Input.action_release("move_up")
+	var face_before := player.face
+	Input.action_press("switch_face")
+	await _step()
+	var switch_detached := not player.is_climbing() and player.face != face_before
+	Input.action_release("switch_face")
+	_check(switch_detached, "攀爬中按换面立即脱离梯子并完成换面")
+
+	# 5e. interact 脱离
+	await _wait_physics(12)
+	player.position = Vector2(150.0, 285.0)
+	Input.action_press("move_up")
+	await _wait_physics(2)
+	Input.action_release("move_up")
+	Input.action_press("interact")
+	await _step()
+	var interact_detached := not player.is_climbing()
+	Input.action_release("interact")
+	_check(interact_detached, "攀爬中按交互键立即脱离梯子")
+
+	# 5f. 受击脱离
+	await _wait_physics(12)
+	player.position = Vector2(150.0, 285.0)
+	player._invuln = 0.0
+	Input.action_press("move_up")
+	await _wait_physics(2)
+	Input.action_release("move_up")
+	player.take_damage(5, player.position + Vector2(20.0, 0.0))
+	_check(not player.is_climbing() and player.state == Player.State.HURT, "攀爬中受击立即脱离梯子并进入受击硬直")
+	_release_inputs()
+
+
 # ───────────────────────── 深坑回拉与闪烁无敌 ─────────────────────────
 
 func _backup_save() -> void:
@@ -469,14 +805,33 @@ func _test_cliff_respawn() -> void:
 	var player: Player = chapter._player
 	_check(player.is_on_floor() and not player.is_respawn_blinking(), "正常进入第一章不会触发坠落回拉的闪烁")
 
-	# 从第一间右侧实地 720 开始（该平台顶 y=238，右沿 x=840，坑 840..896）。
-	player.reset_for_room(Vector2(720.0, 221.0), 0.0)
+	# 动态寻找随机生成的第一间战斗房里的第一个真实深坑（避免绑定固定坐标）。
+	var sorted_solids: Array[Rect2] = []
+	for s_v in chapter._room.get("solids", []):
+		sorted_solids.append(s_v as Rect2)
+	sorted_solids.sort_custom(func(a: Rect2, b: Rect2) -> bool:
+		return a.position.x < b.position.x
+	)
+	var cliff_solid := Rect2()
+	var pit_right := 0.0
+	for i in range(sorted_solids.size() - 1):
+		var a := sorted_solids[i]
+		var b := sorted_solids[i + 1]
+		if b.position.x - a.end.x >= 32.0 and a.size.x >= 80.0:
+			cliff_solid = a
+			pit_right = b.position.x
+			break
+	_check(cliff_solid.size.x >= 80.0, "第一间随机房包含可测试深坑（左台 [%.0f..%.0f]，坑右沿 %.0f）" % [cliff_solid.position.x, cliff_solid.end.x, pit_right])
+	var cliff_edge := cliff_solid.end.x
+	var stand_y := cliff_solid.position.y - 17.0
+	var start_x := maxf(cliff_solid.position.x + 36.0, cliff_edge - 96.0)
+	player.reset_for_room(Vector2(start_x, stand_y), 0.0)
 	await _wait_physics(6)
 	var start_hp := player.hp
-	_check(player.is_on_floor() and _near(player.position.x, 720.0, 0.5), "回拉测试：角色已在悬崖前实地站稳")
-	_check(_near(chapter._last_safe_pos.x, 720.0, 0.5), "站定后安全点跟随角色当前站立位置")
-	var edge_candidate: Vector2 = chapter._safe_ground_at(Vector2(839.0, 221.0))
-	_check(_near(edge_candidate.x, 840.0 - 32.0, 0.01) and _near(edge_candidate.y, 221.0, 0.01), "台沿内侧 32px 的安全落点生效，而不是记录脚下悬空的台沿")
+	_check(player.is_on_floor() and _near(player.position.x, start_x, 0.5), "回拉测试：角色已在悬崖前实地站稳")
+	_check(_near(chapter._last_safe_pos.x, start_x, 0.5), "站定后安全点跟随角色当前站立位置")
+	var edge_candidate: Vector2 = chapter._safe_ground_at(Vector2(cliff_edge - 1.0, stand_y))
+	_check(_near(edge_candidate.x, cliff_edge - 32.0, 0.01) and _near(edge_candidate.y, stand_y, 0.01), "台沿内侧 32px 的安全落点生效，而不是记录脚下悬空的台沿")
 
 	Input.action_press("move_right")
 	var farthest_x := player.position.x
@@ -490,7 +845,7 @@ func _test_cliff_respawn() -> void:
 		farthest_x = maxf(farthest_x, player.position.x)
 		lowest_y = maxf(lowest_y, player.position.y)
 	print("      [数据] 一直按右走入深坑：最远 x=%.1f，最低 y=%.1f，第 %d 帧触发回拉" % [farthest_x, lowest_y, fell_tick])
-	_check(fell_tick >= 0 and farthest_x > 840.0 and lowest_y > 260.0, "按住右方向确实一路走进第一间 840..896 的深坑")
+	_check(fell_tick >= 0 and farthest_x > cliff_edge and lowest_y > 260.0, "按住右方向确实一路走进第一间 %.0f..%.0f 的深坑" % [cliff_edge, pit_right])
 
 	var respawn_pos := player.position
 	var hp_after_fall := player.hp
@@ -498,8 +853,8 @@ func _test_cliff_respawn() -> void:
 	var remaining_blink := player._respawn_blink_until_tick - player._physics_tick
 	print("      [数据] 回拉落点=(%.1f, %.1f)，扣血=%d，无敌=%.3fs，闪烁剩余=%d 物理帧" % [respawn_pos.x, respawn_pos.y, start_hp - hp_after_fall, invuln_at_respawn, remaining_blink])
 	_check(hp_after_fall == start_hp - 10 and not player.is_dead(), "跌入深坑仍按原规则扣 10 血且不直接死亡")
-	_check(respawn_pos.x > 720.0 and respawn_pos.x <= 840.0 - 32.0 + 0.1, "回拉落点就在刚刚走过的平台内侧，不退回起点、也不落回危险台沿")
-	_check(_near(respawn_pos.x, 840.0 - 32.0, 0.6) and _near(respawn_pos.y, 221.0, 0.2) and player.is_on_floor(), "回拉后站在悬崖旁实地，离台沿留出 32px 余量")
+	_check(respawn_pos.x > start_x and respawn_pos.x <= cliff_edge - 32.0 + 0.1, "回拉落点就在刚刚走过的平台内侧，不退回起点、也不落回危险台沿")
+	_check(_near(respawn_pos.x, cliff_edge - 32.0, 0.6) and _near(respawn_pos.y, stand_y, 0.2) and player.is_on_floor(), "回拉后站在悬崖旁实地，离台沿留出 32px 余量")
 	_check(invuln_at_respawn > 0.5 and invuln_at_respawn <= 0.6, "回拉后获得约 0.6 秒的短无敌，而不是过长或没有")
 	_check(player.is_respawn_blinking() and remaining_blink >= 30 and remaining_blink <= 36, "回拉同时启动短暂的整身闪烁计时")
 	player.take_damage(9, player.position + Vector2(20.0, 0.0))

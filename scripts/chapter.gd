@@ -13,6 +13,7 @@ const FALL_RESPAWN_INVULN := 0.6
 const FLOOR_SUPPORT_TOLERANCE := 2.5
 const PLAYER_HALF_WIDTH := 7.0
 const PLAYER_HALF_HEIGHT := 17.0
+const ONEWAY_COLLISION_MARGIN := 4.0
 const REWARD_CARD_COUNT := 3
 const EVENT_MEDIA := 10
 const EVENT_MEDIA_ALT := 15
@@ -41,7 +42,10 @@ var _hud_canvas # HudCanvas（内部类）
 var _ui: ChapterUi
 
 var _solids: Array[StaticBody2D] = []
+var _platforms: Array[StaticBody2D] = []
+var _ladders: Array[Area2D] = []
 var _enemies: Array[DummyEnemy] = []
+var _active_seed: int = 0
 var _last_safe_pos := Vector2.ZERO
 var _settled := false
 var _finished_kind := ""
@@ -63,10 +67,12 @@ func _ready() -> void:
     GameState.reset_run()
     GameState.set_fire_enabled(true)
     if debug_seed >= 0:
-        _rng.seed = debug_seed
+        _active_seed = debug_seed
     else:
         _rng.randomize()
-    _rooms = ChapterData.ROOMS
+        _active_seed = int(_rng.randi())
+    _rng.seed = _active_seed
+    _rooms = ChapterGen.generate_chapter(_active_seed)
     _build_stage()
     EventBus.enemy_died.connect(_on_enemy_died)
     _enter_room(0)
@@ -113,6 +119,8 @@ func _enter_room(index: int) -> void:
     _room = _rooms[index]
     var width := float(_room.get("width", 480.0))
     _build_solids(width)
+    _build_platforms()
+    _build_ladders()
     _backdrop.setup(_room)
     _backdrop.set_exit_open(false)
 
@@ -161,6 +169,53 @@ func _add_solid(r: Rect2) -> void:
     _solids.append(body)
 
 
+func _build_platforms() -> void:
+    ## 单向薄平台：独立碰撞层 layer 2，开启 one_way_collision + 4px 容差。
+    for data in _room.get("platforms", []):
+        var r: Rect2 = data
+        var body := StaticBody2D.new()
+        body.collision_layer = 2
+        body.collision_mask = 0
+        body.position = r.position + r.size * 0.5
+        var shape := CollisionShape2D.new()
+        var rect_shape := RectangleShape2D.new()
+        rect_shape.size = r.size
+        shape.shape = rect_shape
+        shape.one_way_collision = true
+        shape.one_way_collision_margin = ONEWAY_COLLISION_MARGIN
+        body.add_child(shape)
+        add_child(body)
+        _platforms.append(body)
+
+
+func _build_ladders() -> void:
+    ## 梯子：纯 Area2D 攀爬触发区（独立碰撞层 layer 3，不做实体碰撞）。
+    for data in _room.get("ladders", []):
+        var ld: Dictionary = data
+        var lx := float(ld.get("x", 0.0))
+        var top_y := float(ld.get("top_y", 174.0))
+        var bottom_y := float(ld.get("bottom_y", 238.0))
+        var lw := float(ld.get("width", ChapterGen.LADDER_WIDTH))
+        var lh := maxf(bottom_y - top_y, 8.0)
+        var area := Area2D.new()
+        area.add_to_group("ladders")
+        area.collision_layer = 4
+        area.collision_mask = 0
+        area.monitoring = false
+        area.monitorable = true
+        area.position = Vector2(lx, top_y + lh * 0.5)
+        area.set_meta("ladder_x", lx)
+        area.set_meta("ladder_top", top_y)
+        area.set_meta("ladder_bottom", bottom_y)
+        var shape := CollisionShape2D.new()
+        var rect_shape := RectangleShape2D.new()
+        rect_shape.size = Vector2(lw, lh)
+        shape.shape = rect_shape
+        area.add_child(shape)
+        add_child(area)
+        _ladders.append(area)
+
+
 func _spawn_enemy(def: Dictionary) -> void:
     var e := DummyEnemy.new()
     e.ranged = str(def.get("kind", "melee")) == "ranged"
@@ -191,6 +246,14 @@ func _clear_room() -> void:
         if is_instance_valid(s):
             s.queue_free()
     _solids.clear()
+    for p in _platforms:
+        if is_instance_valid(p):
+            p.queue_free()
+    _platforms.clear()
+    for l in _ladders:
+        if is_instance_valid(l):
+            l.queue_free()
+    _ladders.clear()
     _clear_projectiles()
 
 
@@ -238,6 +301,10 @@ func _safe_ground_at(pos: Vector2) -> Vector2:
         var r: Rect2 = data
         if absf(r.position.y - feet_y) <= FLOOR_SUPPORT_TOLERANCE:
             segments.append(Vector2(r.position.x, r.position.x + r.size.x))
+    for data in _room.get("platforms", []):
+        var p: Rect2 = data
+        if absf(p.position.y - feet_y) <= FLOOR_SUPPORT_TOLERANCE:
+            segments.append(Vector2(p.position.x, p.position.x + p.size.x))
     var run_left := INF
     var run_right := -INF
     var support_top := INF

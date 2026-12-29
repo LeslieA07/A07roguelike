@@ -9,7 +9,14 @@ class_name Player
 signal died
 
 enum Face { DEVOUT, DEFIANT }
-enum State { NORMAL, ATTACK, BLOCK, PARRY, DASH, HURT, DEAD }
+enum State { NORMAL, ATTACK, BLOCK, PARRY, DASH, HURT, DEAD, CLIMB }
+
+# —— 碰撞层编号（Godot 1-based layer number）——
+const LAYER_SOLID_BIT := 1
+const LAYER_ONEWAY_BIT := 2
+const LAYER_LADDER_BIT := 3
+const LAYER_PLAYER_BIT := 4
+const LAYER_ENEMY_BIT := 5
 
 # —— 共通 ——
 ## 跳跃手感（全部按 60Hz 固定物理帧设计）：
@@ -18,6 +25,17 @@ const GRAVITY := 1600.0
 const FALL_GRAVITY := 2560.0
 const CORPSE_GRAVITY := 980.0
 const JUMP_VELOCITY := -400.0
+## 二段跳（默认基础能力）：比一段跳略短，下降途中可触发并重置一次顶点悬停。
+const DOUBLE_JUMP_VELOCITY := -340.0
+const MAX_AIR_JUMPS := 1
+const DOUBLE_JUMP_FX_TIME := 0.22
+## 单向薄平台下穿：仅临时关闭 layer 2 碰撞掩码，绝不穿进 layer 1 实心地面。
+const DROP_THROUGH_TIME := 0.18
+## 梯子攀爬：水平吸附梯子中心、重力归零、脱离后短暂防重复吸附。
+const LADDER_CLIMB_SPEED := 104.0
+const LADDER_REGRAB_COOLDOWN := 0.14
+const PLAYER_HALF_HEIGHT := 17.0
+const PLAYER_HALF_WIDTH := 7.0
 ## 松手时把仍向上的速度压到这个值，按住越久跳得越高。
 const JUMP_CUT_VELOCITY := -170.0
 const APEX_HANG_SPEED := 160.0
@@ -188,6 +206,15 @@ var _jump_pressed_tick := _NO_TICK
 var _coyote_until_tick := _NO_TICK
 var _jump_arc_active := false
 var _jump_cut_armed := false
+var _air_jumps_left: int = MAX_AIR_JUMPS
+var _drop_through_timer := 0.0
+var _ladder_regrab_cd := 0.0
+var _ladder_area: Area2D = null
+var _ladder_x := 0.0
+var _ladder_top := 0.0
+var _ladder_bottom := 0.0
+var _double_jump_fx_t := 0.0
+var _double_jump_fx_pos := Vector2.ZERO
 var _respawn_blink_until_tick := _NO_TICK
 var _respawn_recovery_lock := 0.0
 var _respawn_wait_for_move_release := false
@@ -226,8 +253,9 @@ var _hero_anim := HeroAnim.new()
 
 func _ready() -> void:
     add_to_group("player")
-    collision_layer = 2
-    collision_mask = 1
+    # layer 1=实心固体，layer 2=单向薄平台，layer 3=梯子触发区，layer 4=玩家，layer 5=敌人。
+    collision_layer = 1 << (LAYER_PLAYER_BIT - 1)
+    collision_mask = (1 << (LAYER_SOLID_BIT - 1)) | (1 << (LAYER_ONEWAY_BIT - 1))
     var shape := RectangleShape2D.new()
     shape.size = Vector2(14, 34)
     var col := CollisionShape2D.new()
@@ -244,6 +272,22 @@ func _ready() -> void:
 
 func is_dead() -> bool:
     return state == State.DEAD
+
+
+func air_jumps_left() -> int:
+    return _air_jumps_left
+
+
+func is_climbing() -> bool:
+    return state == State.CLIMB
+
+
+func is_dropping_through() -> bool:
+    return _drop_through_timer > 0.0
+
+
+func double_jump_fx_active() -> bool:
+    return _double_jump_fx_t > 0.0
 
 
 func current_anim_clip() -> StringName:
@@ -364,6 +408,12 @@ func reset_for_room(pos: Vector2, invuln_time: float = 0.8) -> void:
     _coyote_until_tick = _NO_TICK
     _jump_arc_active = false
     _jump_cut_armed = false
+    _air_jumps_left = MAX_AIR_JUMPS
+    _drop_through_timer = 0.0
+    _ladder_regrab_cd = 0.0
+    _ladder_area = null
+    _double_jump_fx_t = 0.0
+    set_collision_mask_value(LAYER_ONEWAY_BIT, true)
     _respawn_blink_until_tick = _NO_TICK
     _respawn_recovery_lock = 0.0
     _respawn_wait_for_move_release = false
@@ -372,10 +422,11 @@ func reset_for_room(pos: Vector2, invuln_time: float = 0.8) -> void:
 
 
 func _record_ground_contact() -> void:
-    ## 每次落地/站立后刷新土狼窗口：接下来 6 个离地物理帧内仍可起跳。
-    if is_on_floor():
+    ## 每次落地/站立后刷新土狼窗口与二段跳次数：接下来 6 个离地物理帧内仍可地面起跳。
+    if is_on_floor() and velocity.y >= -0.01:
         _jump_arc_active = false
         _jump_cut_armed = false
+        _air_jumps_left = MAX_AIR_JUMPS
         _coyote_until_tick = _physics_tick + COYOTE_TICKS
 
 
@@ -387,6 +438,11 @@ func _can_start_jump() -> bool:
     return is_on_floor() or _physics_tick <= _coyote_until_tick
 
 
+func _can_double_jump() -> bool:
+    ## 仅在真正离开地面且超过土狼窗口后才允许二段跳，避免土狼时间误扣二段跳次数。
+    return not is_on_floor() and _physics_tick > _coyote_until_tick and _air_jumps_left > 0
+
+
 func _start_jump() -> void:
     ## 真实按键仍按住 → 全速起跳；已松手的落地缓冲 → 直接短跳，不吞键也不白送满跳。
     var held := Input.is_action_pressed("jump")
@@ -395,6 +451,250 @@ func _start_jump() -> void:
     _jump_cut_armed = held
     _jump_pressed_tick = _NO_TICK
     _coyote_until_tick = _NO_TICK
+
+
+func _start_double_jump() -> void:
+    ## 二段跳：消耗一次空中跳跃，下降途中亦可触发，并重置一次顶点滞空。
+    var held := Input.is_action_pressed("jump")
+    _air_jumps_left = maxi(_air_jumps_left - 1, 0)
+    velocity.y = DOUBLE_JUMP_VELOCITY if held else maxf(DOUBLE_JUMP_VELOCITY, JUMP_CUT_VELOCITY)
+    _jump_arc_active = true
+    _jump_cut_armed = held
+    _jump_pressed_tick = _NO_TICK
+    _coyote_until_tick = _NO_TICK
+    _double_jump_fx_pos = global_position + Vector2(0.0, PLAYER_HALF_HEIGHT)
+    _double_jump_fx_t = DOUBLE_JUMP_FX_TIME
+    Sfx.play("dash", -17.0, 1.35)
+
+
+func _start_drop_through() -> void:
+    ## 单向薄平台下穿：只临时关闭 layer 2（薄平台），layer 1 实心地面与边界墙始终有效。
+    _drop_through_timer = DROP_THROUGH_TIME
+    set_collision_mask_value(LAYER_ONEWAY_BIT, false)
+    _jump_pressed_tick = _NO_TICK
+    _coyote_until_tick = _NO_TICK
+    _jump_arc_active = false
+    _jump_cut_armed = false
+    velocity.y = maxf(velocity.y, 48.0)
+
+
+func _is_standing_on_oneway() -> bool:
+    if not is_on_floor() or not is_inside_tree():
+        return false
+    var world := get_world_2d()
+    if world == null:
+        return false
+    var space := world.direct_space_state
+    var box := RectangleShape2D.new()
+    box.size = Vector2(PLAYER_HALF_WIDTH * 1.8, 3.0)
+    var probe := PhysicsShapeQueryParameters2D.new()
+    probe.shape = box
+    probe.transform = Transform2D(0.0, global_position + Vector2(0.0, PLAYER_HALF_HEIGHT + 1.5))
+    probe.collide_with_bodies = true
+    probe.collide_with_areas = false
+    probe.exclude = [get_rid()]
+    probe.collision_mask = 1 << (LAYER_SOLID_BIT - 1)
+    if not space.intersect_shape(probe, 1).is_empty():
+        return false
+    probe.collision_mask = 1 << (LAYER_ONEWAY_BIT - 1)
+    return not space.intersect_shape(probe, 1).is_empty()
+
+
+func _find_overlapping_ladder(extra_bottom: float = 0.0) -> Area2D:
+    if not is_inside_tree():
+        return null
+    var world := get_world_2d()
+    if world == null:
+        return null
+    var space := world.direct_space_state
+    var box := RectangleShape2D.new()
+    box.size = Vector2(PLAYER_HALF_WIDTH * 2.0, PLAYER_HALF_HEIGHT * 2.0 + extra_bottom)
+    var query := PhysicsShapeQueryParameters2D.new()
+    query.shape = box
+    query.transform = Transform2D(0.0, global_position + Vector2(0.0, extra_bottom * 0.5))
+    query.collision_mask = 1 << (LAYER_LADDER_BIT - 1)
+    query.collide_with_areas = true
+    query.collide_with_bodies = false
+    var hits := space.intersect_shape(query, 8)
+    var best: Area2D = null
+    var best_dx := INF
+    for hit in hits:
+        var area := hit.get("collider") as Area2D
+        if area == null or not is_instance_valid(area):
+            continue
+        var bounds := _ladder_bounds(area)
+        var dx := absf(float(bounds["x"]) - global_position.x)
+        if dx < best_dx:
+            best_dx = dx
+            best = area
+    return best
+
+
+func _ladder_bounds(area: Area2D) -> Dictionary:
+    if area.has_meta("ladder_x") and area.has_meta("ladder_top") and area.has_meta("ladder_bottom"):
+        return {
+            "x": float(area.get_meta("ladder_x")),
+            "top": float(area.get_meta("ladder_top")),
+            "bottom": float(area.get_meta("ladder_bottom")),
+        }
+    var center_x := area.global_position.x
+    var top_y := area.global_position.y - 24.0
+    var bottom_y := area.global_position.y + 24.0
+    for child in area.get_children():
+        if child is CollisionShape2D:
+            var col := child as CollisionShape2D
+            if col.shape is RectangleShape2D:
+                var rect_shape := col.shape as RectangleShape2D
+                var center := col.global_position
+                center_x = center.x
+                top_y = center.y - rect_shape.size.y * 0.5
+                bottom_y = center.y + rect_shape.size.y * 0.5
+                break
+    return {"x": center_x, "top": top_y, "bottom": bottom_y}
+
+
+func _enter_ladder(area: Area2D, bounds: Dictionary, from_top: bool) -> void:
+    _cancel_charge()
+    _hold_armed = false
+    _cancel_jump_state()
+    _jump_pressed_tick = _NO_TICK
+    _drop_through_timer = 0.0
+    _ladder_area = area
+    _ladder_x = float(bounds["x"])
+    _ladder_top = float(bounds["top"])
+    _ladder_bottom = float(bounds["bottom"])
+    _air_jumps_left = MAX_AIR_JUMPS
+    state = State.CLIMB
+    velocity = Vector2.ZERO
+    global_position.x = _ladder_x
+    if from_top:
+        global_position.y = _ladder_top - PLAYER_HALF_HEIGHT + 4.0
+    # 攀爬期间关闭 layer 2 单向平台碰撞，确保穿过梯顶齐平平台时上下顺畅不卡脚。
+    set_collision_mask_value(LAYER_ONEWAY_BIT, false)
+
+
+func _exit_ladder(with_regrab_cd: bool = true) -> void:
+    if state == State.CLIMB:
+        state = State.NORMAL
+    _ladder_area = null
+    if _drop_through_timer <= 0.0:
+        set_collision_mask_value(LAYER_ONEWAY_BIT, true)
+    if with_regrab_cd:
+        _ladder_regrab_cd = maxf(_ladder_regrab_cd, LADDER_REGRAB_COOLDOWN)
+
+
+func _try_grab_ladder() -> bool:
+    if _ladder_regrab_cd > 0.0 or _respawn_recovery_lock > 0.0 or _respawn_wait_for_move_release:
+        return false
+    var up_held := Input.is_action_pressed("move_up")
+    var down_held := Input.is_action_pressed("move_down")
+    var feet_y := global_position.y + PLAYER_HALF_HEIGHT
+    if up_held and not down_held:
+        var area := _find_overlapping_ladder(0.0)
+        if area != null:
+            var bounds := _ladder_bounds(area)
+            # 已经站在梯顶齐平平台之上时，按住上键不重新吸进攀爬态，防止顶沿抖动。
+            if feet_y > float(bounds["top"]) + 2.0:
+                _enter_ladder(area, bounds, false)
+                return true
+    elif down_held and not up_held and is_on_floor() and not Input.is_action_pressed("jump"):
+        var area_below := _find_overlapping_ladder(6.0)
+        if area_below != null:
+            var bounds_below := _ladder_bounds(area_below)
+            if absf(feet_y - float(bounds_below["top"])) <= 6.0:
+                _enter_ladder(area_below, bounds_below, true)
+                return true
+    return false
+
+
+func _process_climb(delta: float) -> bool:
+    ## 返回 true 表示本帧仍停留在攀爬态（已处理完毕）；返回 false 表示已脱离梯子继续走常规流程。
+    if _ladder_area == null or not is_instance_valid(_ladder_area):
+        _exit_ladder(true)
+        return false
+
+    # 战斗与机动防黏连：跳跃、攻击、格挡/弹刀、技能、冲刺、换面、交互立即脱离梯子。
+    if Input.is_action_just_pressed("jump"):
+        var drop_only := Input.is_action_pressed("move_down")
+        _exit_ladder(true)
+        _jump_pressed_tick = _NO_TICK
+        if not drop_only:
+            var dir := Input.get_axis("move_left", "move_right")
+            if absf(dir) > 0.01:
+                facing = int(signf(dir))
+                var speed := (DEVOUT_SPEED if face == Face.DEVOUT else DEFIANT_SPEED) * GameState.move_speed_mult()
+                velocity.x = dir * speed
+            _start_jump()
+        else:
+            _start_drop_through()
+        return false
+    if Input.is_action_just_pressed("dash") and _dash_charges > 0:
+        _exit_ladder(true)
+        _start_dash()
+        return false
+    if Input.is_action_just_pressed("switch_face") and _switch_cd <= 0.0:
+        _exit_ladder(true)
+        _switch_face()
+        return false
+    if Input.is_action_just_pressed("skill") and _skill_cd <= 0.0:
+        _exit_ladder(true)
+        _start_skill()
+        return false
+    if Input.is_action_just_pressed("guard"):
+        _exit_ladder(true)
+        if face == Face.DEVOUT:
+            _start_block()
+        else:
+            _start_parry()
+        return false
+    if Input.is_action_just_pressed("attack") and _attack_cd <= 0.0:
+        _exit_ladder(true)
+        _start_light()
+        _hold_armed = true
+        _hold_time = 0.0
+        _hold_consumed = false
+        return false
+    if Input.is_action_just_pressed("interact"):
+        _exit_ladder(true)
+        return false
+
+    var hdir := Input.get_axis("move_left", "move_right")
+    if absf(hdir) > 0.01:
+        facing = int(signf(hdir))
+    var vdir := Input.get_axis("move_up", "move_down")
+    global_position.x = _ladder_x
+    velocity = Vector2(0.0, vdir * LADDER_CLIMB_SPEED)
+    move_and_slide()
+    var feet_y := global_position.y + PLAYER_HALF_HEIGHT
+    if vdir < 0.0 and feet_y <= _ladder_top + 1.5:
+        # 爬到梯子顶端：自动对齐站上齐平平台，轻压贴地使本帧 is_on_floor 即刻生效，不抖动。
+        global_position.y = _ladder_top - PLAYER_HALF_HEIGHT
+        _exit_ladder(true)
+        velocity = Vector2(0.0, 24.0)
+        move_and_slide()
+        if is_on_floor():
+            velocity.y = 0.0
+        _air_jumps_left = MAX_AIR_JUMPS
+        _coyote_until_tick = _physics_tick + COYOTE_TICKS
+        _record_ground_contact()
+        _age_trail(delta)
+        _jitter = Vector2.ZERO
+        _update_hero_anim(delta)
+        queue_redraw()
+        return true
+    if vdir > 0.0 and (is_on_floor() or feet_y >= _ladder_bottom + 2.0):
+        _exit_ladder(true)
+        _record_ground_contact()
+        _age_trail(delta)
+        _jitter = Vector2.ZERO
+        _update_hero_anim(delta)
+        queue_redraw()
+        return true
+    _age_trail(delta)
+    _jitter = Vector2.ZERO
+    _update_hero_anim(delta)
+    queue_redraw()
+    return true
 
 
 func _cancel_jump_state() -> void:
@@ -508,6 +808,12 @@ func _physics_process(delta: float) -> void:
     _fenguang_cd = maxf(_fenguang_cd - delta, 0.0)
     _qiangpai_cd = maxf(_qiangpai_cd - delta, 0.0)
     _daichang_cd = maxf(_daichang_cd - delta, 0.0)
+    _ladder_regrab_cd = maxf(_ladder_regrab_cd - delta, 0.0)
+    _double_jump_fx_t = maxf(_double_jump_fx_t - delta, 0.0)
+    if _drop_through_timer > 0.0:
+        _drop_through_timer = maxf(_drop_through_timer - delta, 0.0)
+        if _drop_through_timer <= 0.0 and state != State.CLIMB:
+            set_collision_mask_value(LAYER_ONEWAY_BIT, true)
     _respawn_recovery_lock = maxf(_respawn_recovery_lock - delta, 0.0)
     if _respawn_wait_for_move_release and absf(Input.get_axis("move_left", "move_right")) <= 0.01:
         _respawn_wait_for_move_release = false
@@ -527,6 +833,22 @@ func _physics_process(delta: float) -> void:
         _jump_pressed_tick = _physics_tick
     _tick_obsession(delta)
     _update_hold(delta)
+
+    if state == State.CLIMB:
+        if _process_climb(delta):
+            return
+        # 若脱离梯子后立刻进了冲刺（如攀爬中按 Shift），本帧走冲刺步进。
+        if state == State.DASH:
+            velocity = Vector2(facing * DASH_SPEED, 0.0)
+            _state_timer -= delta
+            if _state_timer <= 0.0:
+                state = State.NORMAL
+            move_and_slide()
+            _record_ground_contact()
+            _age_trail(delta)
+            _update_hero_anim(delta)
+            queue_redraw()
+            return
 
     if state == State.DASH:
         velocity = Vector2(facing * DASH_SPEED, 0.0)
@@ -564,6 +886,12 @@ func _physics_process(delta: float) -> void:
             if _parry_timer <= 0.0:
                 _enter_parry_recovery()
         _:
+            if _try_grab_ladder():
+                _age_trail(delta)
+                _jitter = Vector2.ZERO
+                _update_hero_anim(delta)
+                queue_redraw()
+                return
             if _respawn_recovery_lock > 0.0 or _respawn_wait_for_move_release:
                 velocity.x = move_toward(velocity.x, 0.0, 1600.0 * delta)
             else:
@@ -575,8 +903,13 @@ func _physics_process(delta: float) -> void:
                     velocity.x = dir * speed
                 else:
                     velocity.x = move_toward(velocity.x, 0.0, 1600.0 * delta)
-            if _has_buffered_jump() and _can_start_jump():
-                _start_jump()
+            if _has_buffered_jump():
+                if Input.is_action_pressed("move_down") and is_on_floor() and _is_standing_on_oneway():
+                    _start_drop_through()
+                elif _can_start_jump():
+                    _start_jump()
+                elif _can_double_jump():
+                    _start_double_jump()
 
     if not is_on_floor():
         _apply_air_gravity(delta)
@@ -608,13 +941,14 @@ func _update_hero_anim(delta: float) -> void:
     var swing_ratio := 0.0
     if _swing_t > 0.0:
         swing_ratio = clampf(1.0 - _swing_t / 0.18, 0.0, 1.0)
+    var climbing := state == State.CLIMB
     _hero_anim.update(delta, {
         "dead": state == State.DEAD,
         "hurt": state == State.HURT,
         "dash": state == State.DASH,
-        "on_floor": is_on_floor(),
-        "vx": velocity.x,
-        "vy": velocity.y,
+        "on_floor": true if climbing else is_on_floor(),
+        "vx": absf(velocity.y) if climbing else velocity.x,
+        "vy": 0.0 if climbing else velocity.y,
         "devout": face == Face.DEVOUT,
         "charging": _charging,
         "charge_stage": _charge_stage,
@@ -1459,6 +1793,8 @@ func _spawn_text(text: String, pos: Vector2, color: Color) -> void:
 func take_damage(amount: int, from_pos: Vector2) -> void:
     if state == State.DEAD or _invuln > 0.0 or state == State.DASH:
         return
+    if state == State.CLIMB:
+        _exit_ladder(true)
     var src_dir := 0
     if from_pos.x > global_position.x:
         src_dir = 1
@@ -1492,6 +1828,8 @@ func receive_projectile(p: Projectile) -> String:
     ## 敌人的飞行物命中玩家：返回 "parried" / "dodged" / "perfect_block" / "blocked" / "hit"。
     if state == State.DEAD or _invuln > 0.0 or state == State.DASH:
         return "dodged"
+    if state == State.CLIMB:
+        _exit_ladder(true)
     var src_dir := 0
     if p.global_position.x > global_position.x:
         src_dir = 1
@@ -1554,6 +1892,8 @@ func _try_daichang_consume() -> bool:
 func _take_full_hit(amount: int, src_dir: int, _from_pos: Vector2) -> void:
     if _try_daichang_consume():
         return
+    if state == State.CLIMB:
+        _exit_ladder(true)
     var scaled := int(ceil(amount * (1.0 + 0.08 * obsession_stacks)))
     _cancel_charge()
     _attack_empowered = false
@@ -1588,6 +1928,10 @@ func _apply_damage(value: int) -> void:
     _flash = 0.12
     EventBus.player_health_changed.emit(hp, max_hp)
     if hp <= 0:
+        if state == State.CLIMB:
+            _exit_ladder(false)
+        _drop_through_timer = 0.0
+        set_collision_mask_value(LAYER_ONEWAY_BIT, true)
         state = State.DEAD
         _cancel_jump_state()
         _jump_pressed_tick = _NO_TICK
@@ -1661,6 +2005,7 @@ func _draw() -> void:
         return
 
     _draw_charge_trail()
+    _draw_double_jump_fx()
     _draw_lunge_streaks()
     _draw_recoil_streaks()
     draw_rect(Rect2(-9, 16, 18, 3), Color(0.0, 0.0, 0.0, 0.35))
@@ -1816,6 +2161,26 @@ func _draw_charge_trail() -> void:
             a + normal * half0, b + normal * half1,
             b - normal * half1, a - normal * half0,
         ]), TRAIL_COLOR)
+
+
+func _draw_double_jump_fx() -> void:
+    if _double_jump_fx_t <= 0.0:
+        return
+    var progress := 1.0 - clampf(_double_jump_fx_t / DOUBLE_JUMP_FX_TIME, 0.0, 1.0)
+    var alpha := 1.0 - progress
+    var origin := _double_jump_fx_pos - global_position
+    var ring_w := roundf(10.0 + 18.0 * progress)
+    var ring_h := roundf(maxf(2.0, 4.0 - 2.0 * progress))
+    var core_col := Color(1.0, 0.94, 0.76, alpha * 0.9) if face == Face.DEVOUT else Color(1.0, 0.68, 0.54, alpha * 0.9)
+    var rim_col := Color(0.95, 0.80, 0.44, alpha * 0.72) if face == Face.DEVOUT else Color(0.92, 0.36, 0.24, alpha * 0.72)
+    draw_rect(Rect2(roundf(origin.x - ring_w * 0.5), roundf(origin.y - ring_h * 0.5), ring_w, ring_h), rim_col, false, 1.0)
+    draw_rect(Rect2(roundf(origin.x - ring_w * 0.32), roundf(origin.y - 1.0), maxf(2.0, roundf(ring_w * 0.64)), 2.0), core_col)
+    for i in 4:
+        var side := -1.0 if i < 2 else 1.0
+        var tier := 1.0 if i % 2 == 0 else 0.55
+        var px := roundf(origin.x + side * (5.0 + 13.0 * progress * tier))
+        var py := roundf(origin.y + (1.0 + 4.0 * progress) * tier)
+        draw_rect(Rect2(px, py, 2.0, 2.0), core_col)
 
 
 func _draw_lunge_streaks() -> void:

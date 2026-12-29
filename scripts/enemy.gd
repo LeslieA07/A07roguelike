@@ -110,8 +110,9 @@ static var _break_font: SystemFont
 
 func _ready() -> void:
     add_to_group("enemies")
-    collision_layer = 4
-    collision_mask = 1
+    # 碰撞层约定：layer 1=实心固体，layer 2=单向薄平台，layer 3=梯子触发区，layer 4=玩家，layer 5=敌人。
+    collision_layer = 16
+    collision_mask = 3
     var shape := RectangleShape2D.new()
     shape.size = Vector2(14, 30)
     var col := CollisionShape2D.new()

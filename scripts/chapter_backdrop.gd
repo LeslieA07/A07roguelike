@@ -51,6 +51,8 @@ func _draw() -> void:
     if bool(_room.get("altar", false)):
         _draw_altar(w, pal)
     _draw_solids(pal)
+    _draw_ladders(pal)
+    _draw_platforms(pal)
     if bool(_room.get("exit", true)):
         _draw_door(w, pal)
     _draw_motes(w, pal)
@@ -249,6 +251,73 @@ func _draw_solids(pal: Dictionary) -> void:
             draw_rect(Rect2(lx + 1.0, top + 24.0, 1.0, 4.0), (light as Color).lerp(Color.WHITE, 0.25 + 0.2 * pulse))
             draw_rect(Rect2(lx - 2.0, top + 21.0, 7.0, 1.0), pal["stone_dark"])
             draw_rect(Rect2(lx - 1.0, top + 30.0, 5.0, 1.0), pal["stone_dark"])
+
+
+func _draw_ladders(pal: Dictionary) -> void:
+    ## 可攀爬梯子：双侧熟铁竖轨 + 等距亮铜横档 + 顶端挂钩，视觉清晰区别于背景柱体。
+    var ladders: Array = _room.get("ladders", [])
+    var accent: Color = pal["accent"]
+    var rail_dark: Color = Color(0.10, 0.08, 0.07)
+    var rail_main: Color = (pal["pillar_top"] as Color).lerp(Color(0.56, 0.44, 0.30), 0.45)
+    var rail_hi: Color = rail_main.lerp(accent, 0.42)
+    var rung_col: Color = Color(0.84, 0.72, 0.48).lerp(accent, 0.30)
+    for l_v in ladders:
+        var l: Dictionary = l_v
+        var cx := roundf(float(l.get("x", 0.0)))
+        var top_y := roundf(float(l.get("top_y", 174.0)))
+        var bottom_y := roundf(float(l.get("bottom_y", 238.0)))
+        var half_w := 7.0
+        var h := maxf(bottom_y - top_y, 8.0)
+        # 梯背后轻微压暗条，增强在石砖背景前的可读性
+        draw_rect(Rect2(cx - half_w + 1.0, top_y, half_w * 2.0 - 2.0, h), Color(0.0, 0.0, 0.0, 0.22))
+        # 左右竖轨（2px 宽 + 1px 暗描边）
+        for side: float in [-1.0, 1.0]:
+            var rx: float = cx + side * half_w - 1.0
+            draw_rect(Rect2(rx - 1.0, top_y - 1.0, 4.0, h + 1.0), rail_dark)
+            draw_rect(Rect2(rx, top_y, 2.0, h), rail_main)
+            draw_rect(Rect2(rx, top_y, 1.0, h), rail_hi)
+            # 顶端挂钩（与上方薄平台顶面齐平）
+            draw_rect(Rect2(rx - 1.0, top_y - 2.0, 4.0, 2.0), rung_col)
+        # 等距横档（每隔 10px 一根，顶端留 3px 起步）
+        var ry := top_y + 4.0
+        while ry <= bottom_y - 4.0:
+            draw_rect(Rect2(cx - half_w + 1.0, ry + 2.0, half_w * 2.0 - 2.0, 1.0), rail_dark)
+            draw_rect(Rect2(cx - half_w + 1.0, ry, half_w * 2.0 - 2.0, 2.0), rung_col)
+            draw_rect(Rect2(cx - half_w + 1.0, ry, half_w * 2.0 - 2.0, 1.0), Color(1.0, 0.96, 0.84, 0.55))
+            ry += 10.0
+
+
+func _draw_platforms(pal: Dictionary) -> void:
+    ## 单向薄平台：镂空铁木栈板（总厚 6px，下方透出背景），与厚重实心石柱一眼区分。
+    var platforms: Array = _room.get("platforms", [])
+    var accent: Color = pal["accent"]
+    var top_edge: Color = Color(0.92, 0.78, 0.52).lerp(accent, 0.35)
+    var plank: Color = Color(0.46, 0.33, 0.22).lerp(pal["pillar_top"] as Color, 0.35)
+    var iron: Color = Color(0.16, 0.14, 0.15)
+    for p_v in platforms:
+        var r: Rect2 = p_v
+        var x := roundf(r.position.x)
+        var y := roundf(r.position.y)
+        var w := roundf(r.size.x)
+        var h := maxf(roundf(r.size.y), 6.0)
+        # 底部细阴影（悬空感）
+        draw_rect(Rect2(x + 2.0, y + h, maxf(w - 4.0, 0.0), 2.0), Color(0.0, 0.0, 0.0, 0.32))
+        # 主体薄板：1px 亮铜顶沿 + 3px 木铁板身 + 2px 暗铁底托
+        draw_rect(Rect2(x, y, w, h), iron)
+        draw_rect(Rect2(x + 1.0, y + 1.0, maxf(w - 2.0, 0.0), maxf(h - 3.0, 2.0)), plank)
+        draw_rect(Rect2(x, y, w, 2.0), top_edge)
+        draw_rect(Rect2(x, y, w, 1.0), Color(1.0, 0.96, 0.86, 0.65))
+        # 铆钉与板缝，强化“可穿透薄栈板”的视觉纹理
+        var rx := x + 8.0
+        while rx < x + w - 6.0:
+            draw_rect(Rect2(rx, y + 2.0, 1.0, h - 3.0), Color(0.0, 0.0, 0.0, 0.38))
+            draw_rect(Rect2(rx + 4.0, y + 3.0, 2.0, 1.0), top_edge)
+            rx += 14.0
+        # 两端小铁角撑（不连到底部，明确是悬空薄板）
+        draw_rect(Rect2(x + 2.0, y + h, 3.0, 4.0), iron)
+        draw_rect(Rect2(x + 5.0, y + h, 2.0, 2.0), iron)
+        draw_rect(Rect2(x + w - 5.0, y + h, 3.0, 4.0), iron)
+        draw_rect(Rect2(x + w - 7.0, y + h, 2.0, 2.0), iron)
 
 
 func _draw_door(w: float, pal: Dictionary) -> void:
