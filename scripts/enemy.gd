@@ -73,6 +73,8 @@ var ai_frozen := false
 ## 第一章：这只怪允许活动的横向范围（站在地面时生效，防止自己走下平台）。
 var patrol_min_x := -1000000000.0
 var patrol_max_x := 1000000000.0
+## 坠落出界阈值：默认兼容 270px 单屏灰盒测试场，2D 多层大地图由 Chapter 按动态高度覆盖。
+var fall_out_y := FALL_OUT_Y
 ## 精英房里的金色标记；数值由章节生成时的覆盖决定。
 var elite := false
 ## Boss 不进入现有四房流程，是可供后续关卡配置的敌人原型。
@@ -172,7 +174,7 @@ func _physics_process(delta: float) -> void:
             poise = poise_max
             _break_reset_t = 0.0
 
-    if global_position.y > FALL_OUT_Y:
+    if global_position.y > fall_out_y:
         # 被击退掉进坑里：按上一次命中者的面结算击杀（给祭品、算清场、计火力）。
         _die(true, _last_hit_face)
         return

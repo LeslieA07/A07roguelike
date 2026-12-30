@@ -8,6 +8,10 @@ class_name Home
 const START_SCENE := "res://scenes/hub.tscn"
 const HOME_SCENE := "res://scenes/home.tscn"
 const TITLE_LOGO_PATH := "res://assets/ui/title_logo.png"
+const HOME_BGM_PATH := "res://assets/audio/home_bgm.mp3"
+const BGM_TARGET_LINEAR := 0.72
+const BGM_HELP_LINEAR := 0.42
+const BGM_FADE_IN_RATE := 1.4
 const MENU_LABELS: Array[String] = ["开始朝圣", "操作说明", "离开祭坛"]
 
 const MENU_CENTER_X := 240.0
@@ -56,6 +60,8 @@ var _last_mouse := Vector2(-1.0, -1.0)
 var _logo_tex: Texture2D
 var _font_bold: SystemFont
 var _font_body: SystemFont
+var _bgm_player: AudioStreamPlayer
+var _bgm_linear: float = 0.0
 
 
 func _ready() -> void:
@@ -68,6 +74,7 @@ func _ready() -> void:
 	_overlay = Overlay.new()
 	_overlay.home = self
 	add_child(_overlay)
+	_setup_bgm()
 	if GameState.left_through_door:
 		came_back_timer = CAME_BACK_TIME
 	# 开局时鼠标停在哪里都不抢走默认选中项；鼠标一动才开始悬停选择。
@@ -75,7 +82,65 @@ func _ready() -> void:
 
 
 func _exit_tree() -> void:
+	if _bgm_player != null:
+		_bgm_player.stop()
+		_bgm_player.stream = null
 	Input.set_default_cursor_shape(Input.CURSOR_ARROW)
+
+
+func _setup_bgm() -> void:
+	var stream: AudioStream = null
+	if ResourceLoader.exists(HOME_BGM_PATH):
+		stream = load(HOME_BGM_PATH) as AudioStream
+	elif FileAccess.file_exists(HOME_BGM_PATH):
+		stream = AudioStreamMP3.load_from_file(HOME_BGM_PATH)
+	if stream == null:
+		return
+	if stream is AudioStreamMP3:
+		(stream as AudioStreamMP3).loop = true
+	_bgm_player = AudioStreamPlayer.new()
+	_bgm_player.name = "HomeBgm"
+	_bgm_player.bus = &"Master"
+	_bgm_player.stream = stream
+	_bgm_linear = 0.06
+	_apply_bgm_volume(_bgm_linear)
+	add_child(_bgm_player)
+	_bgm_player.play()
+
+
+func _apply_bgm_volume(linear_val: float) -> void:
+	if _bgm_player == null:
+		return
+	var clamped := clampf(linear_val, 0.0, 1.0)
+	_bgm_player.volume_db = -80.0 if clamped <= 0.001 else linear_to_db(clamped)
+
+
+func _update_bgm(delta: float) -> void:
+	if _bgm_player == null:
+		return
+	var dt := maxf(delta, 0.0)
+	match phase:
+		Phase.IDLE:
+			_bgm_linear = move_toward(_bgm_linear, BGM_TARGET_LINEAR, BGM_FADE_IN_RATE * dt)
+		Phase.HELP:
+			_bgm_linear = move_toward(_bgm_linear, BGM_HELP_LINEAR, 2.4 * dt)
+		Phase.FADING_START, Phase.FADING_QUIT, Phase.DOOR_FADE_OUT, Phase.DOOR_FADE_IN:
+			_bgm_linear = BGM_TARGET_LINEAR * (1.0 - clampf(fade, 0.0, 1.0))
+		Phase.DOOR_TEXT:
+			_bgm_linear = 0.0
+	_apply_bgm_volume(_bgm_linear)
+
+
+func is_bgm_playing() -> bool:
+	return _bgm_player != null and _bgm_player.playing
+
+
+func is_bgm_looping() -> bool:
+	return _bgm_player != null and (_bgm_player.stream is AudioStreamMP3) and (_bgm_player.stream as AudioStreamMP3).loop
+
+
+func bgm_linear_volume() -> float:
+	return _bgm_linear
 
 
 func _build_fonts() -> void:
@@ -154,6 +219,7 @@ func _process(delta: float) -> void:
 				phase_time = 0.0
 				fade = 0.0
 				came_back_timer = CAME_BACK_TIME
+	_update_bgm(delta)
 
 
 func _update_hover() -> void:

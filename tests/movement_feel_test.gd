@@ -805,23 +805,36 @@ func _test_cliff_respawn() -> void:
 	var player: Player = chapter._player
 	_check(player.is_on_floor() and not player.is_respawn_blinking(), "正常进入第一章不会触发坠落回拉的闪烁")
 
-	# 动态寻找随机生成的第一间战斗房里的第一个真实深坑（避免绑定固定坐标）。
-	var sorted_solids: Array[Rect2] = []
+	# 动态寻找无缝 2D 大地图最底层（靠近 room_height 底界）的无底深渊裂隙。
+	var floor_top_y: float = chapter.room_height() - ChapterGen.FLOOR_THICKNESS
+	var bottom_solids: Array[Rect2] = []
 	for s_v in chapter._room.get("solids", []):
-		sorted_solids.append(s_v as Rect2)
-	sorted_solids.sort_custom(func(a: Rect2, b: Rect2) -> bool:
+		var r: Rect2 = s_v
+		if absf(r.position.y - floor_top_y) <= 1.0 and absf(r.size.y - ChapterGen.FLOOR_THICKNESS) <= 1.0:
+			bottom_solids.append(r)
+	bottom_solids.sort_custom(func(a: Rect2, b: Rect2) -> bool:
 		return a.position.x < b.position.x
 	)
 	var cliff_solid := Rect2()
 	var pit_right := 0.0
-	for i in range(sorted_solids.size() - 1):
-		var a := sorted_solids[i]
-		var b := sorted_solids[i + 1]
-		if b.position.x - a.end.x >= 32.0 and a.size.x >= 80.0:
+	for i in range(bottom_solids.size() - 1):
+		var a := bottom_solids[i]
+		var b := bottom_solids[i + 1]
+		var gap := b.position.x - a.end.x
+		if gap < 32.0 or gap > ChapterGen.MAX_SAFE_GAP_WIDTH + 1.0 or a.size.x < 80.0:
+			continue
+		var probe := Rect2(a.end.x + 2.0, floor_top_y - 24.0, gap - 4.0, ChapterGen.FLOOR_THICKNESS + 32.0)
+		var blocked := false
+		for s_v in chapter._room.get("solids", []):
+			var r: Rect2 = s_v
+			if r.intersects(probe):
+				blocked = true
+				break
+		if not blocked:
 			cliff_solid = a
 			pit_right = b.position.x
 			break
-	_check(cliff_solid.size.x >= 80.0, "第一间随机房包含可测试深坑（左台 [%.0f..%.0f]，坑右沿 %.0f）" % [cliff_solid.position.x, cliff_solid.end.x, pit_right])
+	_check(cliff_solid.size.x >= 80.0, "无缝大图底层包含可测试深渊裂隙（左台 [%.0f..%.0f]，坑右沿 %.0f）" % [cliff_solid.position.x, cliff_solid.end.x, pit_right])
 	var cliff_edge := cliff_solid.end.x
 	var stand_y := cliff_solid.position.y - 17.0
 	var start_x := maxf(cliff_solid.position.x + 36.0, cliff_edge - 96.0)

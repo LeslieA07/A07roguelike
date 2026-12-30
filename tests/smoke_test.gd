@@ -1143,6 +1143,9 @@ func _run() -> void:
     _check(home.phase == Home.Phase.IDLE and home.selected == 0, "主页初始待机并选中第一项")
     _check(home.item_at(home.get_menu_item_rect(1).get_center()) == 1, "菜单点击热区命中")
     _check(home.item_at(Vector2(4, 4)) == -1, "菜单外不命中")
+    _check(home.is_bgm_playing() and home.is_bgm_looping(), "主页加载并自动循环播放主题背景音乐")
+    home._process(0.8)
+    _check(is_equal_approx(home.bgm_linear_volume(), Home.BGM_TARGET_LINEAR), "主页背景音乐平滑渐入至基准音量")
     home._move_selection(1)
     home._move_selection(1)
     _check(home.selected == 2, "下键移到第三项")
@@ -1150,6 +1153,8 @@ func _run() -> void:
     _check(home.selected == 0, "下键在末尾循环回第一项")
     home._open_help()
     _check(home.phase == Home.Phase.HELP, "操作说明可打开")
+    home._process(0.4)
+    _check(is_equal_approx(home.bgm_linear_volume(), Home.BGM_HELP_LINEAR), "打开操作说明时背景音乐自动柔和压低（Ducking）")
     var help_text_fits := true
     for help_line in Home.HELP_LINES:
         if home._font_body.get_string_size(help_line, HORIZONTAL_ALIGNMENT_LEFT, -1, 9).x > 272.0:

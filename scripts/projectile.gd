@@ -34,15 +34,19 @@ func _ready() -> void:
 func _physics_process(delta: float) -> void:
     global_position += velocity * delta
     life -= delta
-    # 出界按当前镜头视野判定（章节房间横向滚动，世界坐标远宽于 480）。
-    var view_left := -24.0
-    var view_right := 504.0
+    # 出界按当前 2D 镜头视野判定（支持 2880×960 多层大地图滚动，同时向后兼容固定 480×270 灰盒场）。
+    var view_left := -36.0
+    var view_right := 516.0
+    var view_top := -36.0
+    var view_bottom := 306.0
     var cam := get_viewport().get_camera_2d()
     if cam != null:
-        var center_x := cam.get_screen_center_position().x
-        view_left = center_x - 240.0 - 24.0
-        view_right = center_x + 240.0 + 24.0
-    if life <= 0.0 or global_position.x < view_left or global_position.x > view_right or global_position.y < -24.0 or global_position.y > 294.0:
+        var center := cam.get_screen_center_position()
+        view_left = center.x - 240.0 - 36.0
+        view_right = center.x + 240.0 + 36.0
+        view_top = center.y - 135.0 - 36.0
+        view_bottom = center.y + 135.0 + 36.0
+    if life <= 0.0 or global_position.x < view_left or global_position.x > view_right or global_position.y < view_top or global_position.y > view_bottom:
         queue_free()
         return
     if team == Team.PLAYER:

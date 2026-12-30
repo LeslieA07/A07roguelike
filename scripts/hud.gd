@@ -107,6 +107,8 @@ class HudCanvas extends Control:
     var _fire_flash_timer := 0.0
     ## 章节里没有「假人定身」测试开关，隐藏顶部中间那块提示。
     var show_bots_chip := true
+    ## 2D 大地图防眩晕稳固锚点模式：关闭普通起跳/落地的四角 HUD 上下弹跳，并大幅收敛轻冲击晃动。
+    var steady_scroll_mode := false
 
     func _ready() -> void:
         size = Vector2(480, 270)
@@ -126,9 +128,12 @@ class HudCanvas extends Control:
     func _on_ui_shake(strength: float, _duration: float) -> void:
         if strength <= 0.0 or _duration <= 0.0:
             return
-        # 一次冲击只给整组 HUD 一个方向一致的冲量：上面两块向下沉，底部两块向上托，回弹交给弹簧。
-        # 不同模块的刚度略有差异，所以有层次，但不会各自以几十赫兹乱跳。
         var power := clampf(strength, 0.0, 6.0)
+        if steady_scroll_mode:
+            if power < 2.2:
+                power *= 0.32
+            else:
+                power *= 0.65
         var side := 1.0 if _kick_serial % 2 == 0 else -1.0
         _kick_serial += 1
         _vitals_spring.kick(Vector2(side * power * 9.0, power * 19.0))
@@ -305,14 +310,16 @@ class HudCanvas extends Control:
         if _was_on_floor and not floor_now and _player.velocity.y < -100.0:
             _airborne_from_jump = true
             _jump_bounce_count += 1
-            _vitals_spring.kick(Vector2(0.0, -112.0))
-            _charge_spring.kick(Vector2(0.0, -32.0))
-            _offering_spring.kick(Vector2(0.0, -26.0))
-            _skill_spring.kick(Vector2(0.0, -24.0))
+            if not steady_scroll_mode:
+                _vitals_spring.kick(Vector2(0.0, -112.0))
+                _charge_spring.kick(Vector2(0.0, -32.0))
+                _offering_spring.kick(Vector2(0.0, -26.0))
+                _skill_spring.kick(Vector2(0.0, -24.0))
         elif _airborne_from_jump and floor_now:
             _airborne_from_jump = false
             _land_bounce_count += 1
-            _vitals_spring.kick(Vector2(0.0, 74.0))
+            if not steady_scroll_mode:
+                _vitals_spring.kick(Vector2(0.0, 74.0))
         _was_on_floor = floor_now
 
     func _track_vitals(real_delta: float) -> void:
