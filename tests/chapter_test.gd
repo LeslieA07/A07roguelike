@@ -253,6 +253,9 @@ func _test_chapter_flow() -> void:
 	_check(GameState.fire_enabled and GameState.spirit_media == 0 and GameState.run_items.is_empty(), "进章后开启火力并重置本局灵媒/道具")
 	_check(player.is_on_floor() and player.hp == 100, "玩家在起点前厅安全落地、满血")
 	_check(canvas.show_bots_chip == false and canvas.spirit_media_text() == "灵媒 × 0", "章节 HUD 隐藏假人提示条并显示灵媒计数")
+	_check(chapter.is_bgm_playing() and chapter.is_bgm_looping(), "第一章加载并自动循环播放专属背景音乐")
+	chapter._process(0.6)
+	_check(_near(chapter.bgm_linear_volume(), chapter.BGM_TARGET_LINEAR, 0.001) and chapter.BGM_TARGET_LINEAR <= 0.35, "第一章背景音乐渐入至偏轻基准音量（%.2f）" % chapter.bgm_linear_volume())
 
 	# 旧的满百献祭硬控在第一章已停用
 	_freeze(chapter)
@@ -397,10 +400,14 @@ func _test_chapter_flow() -> void:
 	_check(ui.prompt_text().contains("端详晦龛"), "靠近支路死胡同晦龛显示 F · 端详晦龛")
 	chapter._unhandled_input(_key(KEY_F))
 	_check(chapter.current_phase_name() == "curse" and get_tree().paused and ui.mode == "curse", "按 F 打开晦龛诅咒遗物弹窗并暂停")
+	chapter._process(0.4)
+	_check(_near(chapter.bgm_linear_volume(), chapter.BGM_MODAL_LINEAR, 0.001) and chapter.is_bgm_playing(), "章节弹窗暂停期间背景音乐保持播放并柔和压低（%.2f）" % chapter.bgm_linear_volume())
 	# 先选第二项「离开」，遗物不入栏且晦龛仍可再次端详
 	chapter.ui_select(1)
 	chapter.ui_confirm()
 	_check(chapter.current_phase_name() == "combat" and not GameState.has_item(expected_curse_id) and not bool(chapter._shrines[0]["taken"]), "晦龛选「离开」不拾取遗物且保留石座可再次交互")
+	chapter._process(0.4)
+	_check(_near(chapter.bgm_linear_volume(), chapter.BGM_TARGET_LINEAR, 0.001), "关闭章节弹窗回到探索后背景音乐平滑恢复基准音量")
 	# 再次打开选第一项「收下」
 	chapter._unhandled_input(_key(KEY_F))
 	chapter.ui_select(0)
@@ -489,6 +496,8 @@ func _test_chapter_flow() -> void:
 	var media_at_finish: int = GameState.spirit_media
 	chapter._unhandled_input(_key(KEY_F))
 	_check(chapter.current_phase_name() == "finished" and chapter.finished_kind() == "cleared" and chapter.is_settled(), "在 exit_pos 按 F 通关第一章并进入结算")
+	chapter._process(0.4)
+	_check(_near(chapter.bgm_linear_volume(), chapter.BGM_FINISHED_LINEAR, 0.001), "章节结算面板打开时背景音乐进一步柔和收敛（%.2f）" % chapter.bgm_linear_volume())
 	_check(get_tree().paused and GameState.fire_paused and ui.mode == "result" and ui.result_kind == "cleared", "章节结算显示 result 面板并暂停")
 	_check(ui.result_media == media_at_finish and ui.result_offering == total_at_finish and ui.result_items.size() == 4, "结算面板展示本局灵媒、祭品与全部 4 件局内遗物/道具")
 	_check(GameState.last_run_kind == "cleared" and GameState.last_run_result == "cleared" and GameState.last_run_offering == total_at_finish and GameState.last_run_room == 4, "通关记录 cleared 与阶段数")
@@ -994,6 +1003,8 @@ func _run() -> void:
 	EventBus.fire_triggered.disconnect(_on_fire_triggered)
 	_release_inputs()
 	_restore_meta()
+	# 等待 AudioServer 混音线程排空已停止的章节 BGM / 音效播放队列，避免无头退出时报告资源引用残留。
+	await get_tree().create_timer(0.2, true, false, true).timeout
 	print("")
 	if _failures.is_empty():
 		print("CHAPTER_TEST_OK  (%d checks)" % _checks)

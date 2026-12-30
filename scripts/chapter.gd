@@ -8,6 +8,13 @@ extends Node2D
 ## - 终门开启后靠近 exit_pos 按 F 通关第一章。
 
 const HUB_SCENE := "res://scenes/hub.tscn"
+const CHAPTER_BGM_PATH := "res://assets/audio/chapter_bgm.mp3"
+## 第一章背景音乐基准线性音量（约 -11.7 dB，明显轻于主页 0.72，给战斗挥砍/格挡/预警留足空间）。
+const BGM_TARGET_LINEAR := 0.26
+const BGM_MODAL_LINEAR := 0.16
+const BGM_FINISHED_LINEAR := 0.11
+const BGM_FADE_IN_RATE := 0.65
+const BGM_DUCK_RATE := 1.2
 const EXIT_ZONE := 32.0
 const ALTAR_ZONE := 38.0
 const SHRINE_ZONE := 28.0
@@ -50,6 +57,8 @@ var _player: Player
 var _hud # GrayboxHud
 var _hud_canvas # HudCanvas（内部类）
 var _ui: ChapterUi
+var _bgm_player: AudioStreamPlayer
+var _bgm_linear: float = 0.0
 
 var _solids: Array[StaticBody2D] = []
 var _platforms: Array[StaticBody2D] = []
@@ -97,8 +106,73 @@ func _ready() -> void:
 	_rng.seed = _active_seed
 	_rooms = ChapterGen.generate_chapter(_active_seed)
 	_build_stage()
+	_setup_bgm()
 	EventBus.enemy_died.connect(_on_enemy_died)
 	_enter_room(0)
+
+
+func _exit_tree() -> void:
+	_stop_bgm()
+
+
+func _stop_bgm() -> void:
+	if _bgm_player != null:
+		_bgm_player.stop()
+		_bgm_player.stream = null
+
+
+func _setup_bgm() -> void:
+	var stream: AudioStream = null
+	if ResourceLoader.exists(CHAPTER_BGM_PATH):
+		stream = load(CHAPTER_BGM_PATH) as AudioStream
+	elif FileAccess.file_exists(CHAPTER_BGM_PATH):
+		stream = AudioStreamMP3.load_from_file(CHAPTER_BGM_PATH)
+	if stream == null:
+		return
+	if stream is AudioStreamMP3:
+		(stream as AudioStreamMP3).loop = true
+	_bgm_player = AudioStreamPlayer.new()
+	_bgm_player.name = "ChapterBgm"
+	_bgm_player.process_mode = Node.PROCESS_MODE_ALWAYS
+	_bgm_player.bus = &"Master"
+	_bgm_player.stream = stream
+	_bgm_linear = 0.03
+	_apply_bgm_volume(_bgm_linear)
+	add_child(_bgm_player)
+	_bgm_player.play()
+
+
+func _apply_bgm_volume(linear_val: float) -> void:
+	if _bgm_player == null:
+		return
+	var clamped := clampf(linear_val, 0.0, 1.0)
+	_bgm_player.volume_db = -80.0 if clamped <= 0.001 else linear_to_db(clamped)
+
+
+func _update_bgm(delta: float) -> void:
+	if _bgm_player == null:
+		return
+	var dt := maxf(delta, 0.0)
+	match phase:
+		Phase.COMBAT, Phase.CLEARED:
+			_bgm_linear = move_toward(_bgm_linear, BGM_TARGET_LINEAR, BGM_FADE_IN_RATE * dt)
+		Phase.REWARD, Phase.EVENT, Phase.CURSE:
+			_bgm_linear = move_toward(_bgm_linear, BGM_MODAL_LINEAR, BGM_DUCK_RATE * dt)
+		Phase.FINISHED:
+			_bgm_linear = move_toward(_bgm_linear, BGM_FINISHED_LINEAR, BGM_DUCK_RATE * dt)
+	_apply_bgm_volume(_bgm_linear)
+
+
+func is_bgm_playing() -> bool:
+	return _bgm_player != null and _bgm_player.playing
+
+
+func is_bgm_looping() -> bool:
+	return _bgm_player != null and (_bgm_player.stream is AudioStreamMP3) and (_bgm_player.stream as AudioStreamMP3).loop
+
+
+func bgm_linear_volume() -> float:
+	return _bgm_linear
 
 
 func _build_stage() -> void:
@@ -370,6 +444,7 @@ func _clear_projectiles() -> void:
 # ───────────────────────────── 帧更新与动态坠落 ─────────────────────────────
 
 func _process(delta: float) -> void:
+	_update_bgm(delta)
 	if (phase == Phase.COMBAT or phase == Phase.CLEARED) and not get_tree().paused:
 		_run_time_sec += delta
 	if _shrine_visuals != null and not _shrines.is_empty():
@@ -916,6 +991,7 @@ func _abandon_run() -> void:
 
 
 func _go_hub() -> void:
+	_stop_bgm()
 	get_tree().paused = false
 	GameState.set_fire_paused(false)
 	GameState.set_fire_enabled(false)

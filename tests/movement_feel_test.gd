@@ -68,6 +68,7 @@ func _run() -> void:
 	GameState.fire_paused = false
 	GameState.fire_enabled = false
 	_restore_meta()
+	await get_tree().create_timer(0.6, true, false, true).timeout
 	if _failures.is_empty():
 		print("MOVEMENT_FEEL_TEST_OK  (%d checks)" % _checks)
 	else:
