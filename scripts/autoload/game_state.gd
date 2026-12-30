@@ -29,6 +29,76 @@ const ITEMS := [
     {"id": "tongtan", "name": "同坛", "type": "一体", "desc": "换面内爆半径 +40%，但内爆不再获得祭品。"},
     {"id": "daichang", "name": "代偿", "type": "一体", "desc": "受伤时若偏执不少于 3 层，消耗 2 层抵消这次伤害（4 秒内最多一次）。"},
 ]
+# —— 诅咒遗物（晦龛 / 禁忌供台拾取）：只在本局生效，与普通奖励池隔离 ——
+const CURSED_ITEMS := [
+    {
+        "id": "curse_salt",
+        "name": "尸盐立方",
+        "type": "诅咒",
+        "desc": "收益：击杀敌人有概率析出盐块溅射。
+代价：静止超过 1.5 秒开始析出盐霜掉血。",
+        "quote": "你发现了我的秩序。
+还有我的悲伤，
+还有我的恐惧，
+还有我的尸体。",
+        "trigger_quote": "别停下来。你脚下的白灰是从你身上掉的。",
+    },
+    {
+        "id": "curse_tendon",
+        "name": "活体肌腱环",
+        "type": "诅咒",
+        "desc": "收益：臂刃挥击攻速提升并附带吸血。
+代价：受击后肌肉痉挛，2 秒内无法格挡/翻滚。",
+        "quote": "你一抬手，
+我就知道你下一步想砍哪儿。
+毕竟我们现在共用同一副腕骨。",
+        "trigger_quote": "别硬撑。这只手比你更早累了。",
+    },
+    {
+        "id": "curse_cross",
+        "name": "双刃十字钉",
+        "type": "诅咒",
+        "desc": "收益：对人形与教徒敌人伤害大幅提升。
+代价：每次回血时扣除等量生命上限。",
+        "quote": "可以用来信仰偶像，
+也可以用来钉死圣人。
+你手里拿的是同一根钉子。",
+        "trigger_quote": "你想活下去吗？先交出一点位置。",
+    },
+    {
+        "id": "curse_stone",
+        "name": "苦役石",
+        "type": "诅咒",
+        "desc": "收益：每多携带一件道具，攻击力叠加。
+代价：翻滚距离缩短，落地硬直略增。",
+        "quote": "我必须一直无意义地拼命，
+并认为自己是幸福的。
+既然你捡起了它，现在轮到你了。",
+        "trigger_quote": "背着吧。扔掉的话，你什么都不剩。",
+    },
+    {
+        "id": "curse_skull",
+        "name": "焦油颅骨",
+        "type": "诅咒",
+        "desc": "收益：致死时保留 1 点血并击退周围（每幕 1 次）。
+代价：触发后视野收窄，击杀 10 敌后解除。",
+        "quote": "我认识你。
+上次你躺下来的时候，
+我们见过一面。",
+        "trigger_quote": "黑一点也好。省得你再认出自己。",
+    },
+    {
+        "id": "curse_lens",
+        "name": "闭目镜片",
+        "type": "诅咒",
+        "desc": "收益：暴击率大幅提升，背击附带处决判定。
+代价：直视注视符文或眼球机关超过 0.5 秒掉血。",
+        "quote": "不要直视别人。
+你的眼睛太亮了，
+我只想让你隔着镜片，只看着我。",
+        "trigger_quote": "你在找谁？我不是一直都在你眼眶里吗。",
+    },
+]
 const FILLER_HEAL := {"id": "filler_heal", "name": "回血", "type": "补给", "desc": "回复 20 点生命（不超过上限）。"}
 const FILLER_MEDIA := {"id": "filler_media", "name": "灵媒", "type": "补给", "desc": "获得 8 灵媒。"}
 const ITEM_REROLL_COST := 10
@@ -200,6 +270,16 @@ func item_def(id: String) -> Dictionary:
     for item in ITEMS:
         if item["id"] == id:
             return item
+    for item in CURSED_ITEMS:
+        if item["id"] == id:
+            return item
+    return {}
+
+
+func cursed_item_def(id: String) -> Dictionary:
+    for item in CURSED_ITEMS:
+        if item["id"] == id:
+            return item
     return {}
 
 
@@ -210,6 +290,15 @@ func has_item(id: String) -> bool:
 func available_item_ids() -> Array[String]:
     var ids: Array[String] = []
     for item in ITEMS:
+        var id: String = item["id"]
+        if not has_item(id):
+            ids.append(id)
+    return ids
+
+
+func available_cursed_item_ids() -> Array[String]:
+    var ids: Array[String] = []
+    for item in CURSED_ITEMS:
         var id: String = item["id"]
         if not has_item(id):
             ids.append(id)

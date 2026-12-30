@@ -38,10 +38,10 @@ static func generate_chapter(seed_value: int) -> Array[Dictionary]:
 		5,
 		"",
 		seed_value,
-		2,
 		3,
-		7,
-		8,
+		4,
+		9,
+		12,
 		0
 	))
 	rooms.append(_generate_combat_room(
@@ -54,10 +54,10 @@ static func generate_chapter(seed_value: int) -> Array[Dictionary]:
 		5,
 		"",
 		seed_value,
-		3,
-		3,
-		8,
-		10,
+		4,
+		5,
+		11,
+		14,
 		0
 	))
 	rooms.append(_generate_combat_room(
@@ -70,13 +70,14 @@ static func generate_chapter(seed_value: int) -> Array[Dictionary]:
 		10,
 		"item",
 		seed_value,
-		3,
-		3,
-		8,
-		10,
+		4,
+		5,
+		11,
+		14,
 		2
 	))
 	rooms.append(_generate_event_room())
+	_assign_chapter_cursed_shrines(seed_value, rooms)
 	return rooms
 
 
@@ -95,17 +96,21 @@ static func _generate_event_room() -> Dictionary:
 		"subtitle": "第一章（占位）· 事件房（暂代 Boss 后的第二次三选一）",
 		"kind": "event",
 		"palette": "event",
-		"width": 800.0,
+		"width": 1100.0,
 		"start": Vector2(96.0, BASE_Y - 17.0),
 		"exit": false,
 		"exit_y": BASE_Y,
 		"clear_media": 0,
 		"reward": "",
 		"altar": true,
-		"solids": [Rect2(0.0, BASE_Y, 800.0, SOLID_BOTTOM_Y - BASE_Y)],
+		"solids": [Rect2(0.0, BASE_Y, 1100.0, SOLID_BOTTOM_Y - BASE_Y)],
 		"platforms": [],
 		"ladders": [],
 		"enemies": [],
+		"cursed_slots": [
+			{"x": 890.0, "surface_y": BASE_Y},
+		],
+		"cursed_shrines": [],
 		"chunk_ids": ["event_sanctum"],
 	}
 
@@ -134,6 +139,7 @@ static func _generate_combat_room(
 	var platforms: Array = []
 	var ladders: Array = []
 	var all_slots: Array[Dictionary] = []
+	var all_cursed_slots: Array[Dictionary] = []
 	var chunk_ids: Array[String] = []
 
 	var cursor_x := ENTRY_WIDTH
@@ -196,6 +202,12 @@ static func _generate_combat_room(
 				"role": str(s.get("role", "any")),
 				"weight": float(s.get("weight", 1.0)),
 			})
+		for c_v in picked.get("cursed_slots", []):
+			var c: Dictionary = c_v
+			all_cursed_slots.append({
+				"x": float(c["x"]) + cursor_x,
+				"surface_y": float(c["surface_y"]),
+			})
 
 		cursor_x += w
 		cursor_y = float(picked["exit_y"])
@@ -233,6 +245,8 @@ static func _generate_combat_room(
 		"platforms": platforms,
 		"ladders": ladders,
 		"enemies": enemies,
+		"cursed_slots": all_cursed_slots,
+		"cursed_shrines": [],
 		"chunk_ids": chunk_ids,
 	}
 
@@ -418,6 +432,48 @@ static func _roll_enemy_archetype(rng: RandomNumberGenerator, role: String, room
 	return table[table.size() - 1]
 
 
+static func _assign_chapter_cursed_shrines(seed_value: int, rooms: Array[Dictionary]) -> void:
+	## 整章统一抽样：全 6 件诅咒遗物洗牌不重复，整章随机在 1~2 间房刷出晦龛。
+	var rng := _room_rng(seed_value, 99, 3)
+	var item_pool: Array[String] = [
+		"curse_salt",
+		"curse_tendon",
+		"curse_cross",
+		"curse_stone",
+		"curse_skull",
+		"curse_lens",
+	]
+	for i in range(item_pool.size() - 1, 0, -1):
+		var j := rng.randi_range(0, i)
+		var tmp := item_pool[i]
+		item_pool[i] = item_pool[j]
+		item_pool[j] = tmp
+
+	var room_indices: Array[int] = []
+	for i in rooms.size():
+		var slots: Array = rooms[i].get("cursed_slots", [])
+		if not slots.is_empty():
+			room_indices.append(i)
+	for i in range(room_indices.size() - 1, 0, -1):
+		var j := rng.randi_range(0, i)
+		var tmp := room_indices[i]
+		room_indices[i] = room_indices[j]
+		room_indices[j] = tmp
+
+	var target_count := mini(rng.randi_range(1, 2), mini(room_indices.size(), item_pool.size()))
+	for k in target_count:
+		var r_idx := room_indices[k]
+		var slots: Array = rooms[r_idx].get("cursed_slots", [])
+		var slot: Dictionary = slots[rng.randi_range(0, slots.size() - 1)]
+		rooms[r_idx]["cursed_shrines"] = [{
+			"item_id": item_pool[k],
+			"x": float(slot["x"]),
+			"surface_y": float(slot["surface_y"]),
+		}]
+	for r in rooms:
+		r.erase("cursed_slots")
+
+
 static func flip_chunk(chunk: Dictionary) -> Dictionary:
 	## 水平镜像翻转一个 Chunk：宽度不变，entry_y / exit_y 互换，所有几何与槽位左右对称。
 	var w := float(chunk["width"])
@@ -465,6 +521,17 @@ static func flip_chunk(chunk: Dictionary) -> Dictionary:
 		return float(a["x"]) < float(b["x"])
 	)
 
+	var flipped_cursed: Array = []
+	for c_v in chunk.get("cursed_slots", []):
+		var c: Dictionary = c_v
+		flipped_cursed.append({
+			"x": w - float(c["x"]),
+			"surface_y": float(c["surface_y"]),
+		})
+	flipped_cursed.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		return float(a["x"]) < float(b["x"])
+	)
+
 	return {
 		"id": str(chunk["id"]) + "_flip",
 		"base_id": str(chunk.get("base_id", chunk["id"])),
@@ -477,6 +544,7 @@ static func flip_chunk(chunk: Dictionary) -> Dictionary:
 		"platforms": flipped_platforms,
 		"ladders": flipped_ladders,
 		"enemy_slots": flipped_slots,
+		"cursed_slots": flipped_cursed,
 	}
 
 
@@ -518,6 +586,9 @@ static func chunk_library() -> Array[Dictionary]:
 				{"x": 188.0, "surface_y": 142.0, "min_x": 142.0, "max_x": 230.0, "role": "ranged", "weight": 1.0},
 				{"x": 256.0, "surface_y": BASE_Y, "min_x": 180.0, "max_x": 288.0, "role": "heavy", "weight": 1.0},
 			],
+			"cursed_slots": [
+				{"x": 216.0, "surface_y": 142.0},
+			],
 		},
 		{
 			"id": "pit_bridge_tower",
@@ -543,6 +614,9 @@ static func chunk_library() -> Array[Dictionary]:
 				{"x": 86.0, "surface_y": BASE_Y, "min_x": 16.0, "max_x": 118.0, "role": "melee", "weight": 1.0},
 				{"x": 248.0, "surface_y": BASE_Y, "min_x": 196.0, "max_x": 308.0, "role": "heavy", "weight": 1.2},
 				{"x": 252.0, "surface_y": 182.0, "min_x": 210.0, "max_x": 294.0, "role": "elite_anchor", "weight": 1.2},
+			],
+			"cursed_slots": [
+				{"x": 284.0, "surface_y": 182.0},
 			],
 		},
 		{
@@ -570,6 +644,9 @@ static func chunk_library() -> Array[Dictionary]:
 				{"x": 224.0, "surface_y": HIGH_Y, "min_x": 160.0, "max_x": 288.0, "role": "elite_anchor", "weight": 1.3},
 				{"x": 228.0, "surface_y": 150.0, "min_x": 180.0, "max_x": 270.0, "role": "ranged", "weight": 1.0},
 			],
+			"cursed_slots": [
+				{"x": 258.0, "surface_y": 150.0},
+			],
 		},
 		{
 			"id": "sunken_courtyard",
@@ -594,6 +671,9 @@ static func chunk_library() -> Array[Dictionary]:
 				{"x": 168.0, "surface_y": BASE_Y, "min_x": 88.0, "max_x": 232.0, "role": "heavy", "weight": 1.3},
 				{"x": 176.0, "surface_y": 186.0, "min_x": 106.0, "max_x": 214.0, "role": "elite_anchor", "weight": 1.2},
 				{"x": 282.0, "surface_y": HIGH_Y, "min_x": 254.0, "max_x": 308.0, "role": "ranged", "weight": 0.9},
+			],
+			"cursed_slots": [
+				{"x": 200.0, "surface_y": 186.0},
 			],
 		},
 		{
@@ -622,6 +702,9 @@ static func chunk_library() -> Array[Dictionary]:
 				{"x": 140.0, "surface_y": 146.0, "min_x": 106.0, "max_x": 174.0, "role": "elite_anchor", "weight": 1.2},
 				{"x": 232.0, "surface_y": BASE_Y, "min_x": 196.0, "max_x": 268.0, "role": "melee", "weight": 1.1},
 			],
+			"cursed_slots": [
+				{"x": 116.0, "surface_y": 146.0},
+			],
 		},
 		{
 			"id": "split_canyon",
@@ -646,6 +729,9 @@ static func chunk_library() -> Array[Dictionary]:
 				{"x": 48.0, "surface_y": BASE_Y, "min_x": 14.0, "max_x": 80.0, "role": "melee", "weight": 1.0},
 				{"x": 196.0, "surface_y": HIGH_Y, "min_x": 156.0, "max_x": 228.0, "role": "heavy", "weight": 1.2},
 				{"x": 198.0, "surface_y": 152.0, "min_x": 160.0, "max_x": 224.0, "role": "elite_anchor", "weight": 1.2},
+			],
+			"cursed_slots": [
+				{"x": 218.0, "surface_y": 152.0},
 			],
 		},
 		{
@@ -672,6 +758,9 @@ static func chunk_library() -> Array[Dictionary]:
 				{"x": 64.0, "surface_y": HIGH_Y, "min_x": 16.0, "max_x": 104.0, "role": "melee", "weight": 1.0},
 				{"x": 204.0, "surface_y": BASE_Y, "min_x": 128.0, "max_x": 304.0, "role": "heavy", "weight": 1.2},
 				{"x": 212.0, "surface_y": 186.0, "min_x": 144.0, "max_x": 290.0, "role": "elite_anchor", "weight": 1.3},
+			],
+			"cursed_slots": [
+				{"x": 86.0, "surface_y": 150.0},
 			],
 		},
 		{
@@ -700,6 +789,9 @@ static func chunk_library() -> Array[Dictionary]:
 				{"x": 150.0, "surface_y": HIGH_Y, "min_x": 102.0, "max_x": 198.0, "role": "elite_anchor", "weight": 1.3},
 				{"x": 150.0, "surface_y": 148.0, "min_x": 116.0, "max_x": 184.0, "role": "ranged", "weight": 1.0},
 				{"x": 254.0, "surface_y": BASE_Y, "min_x": 220.0, "max_x": 288.0, "role": "melee", "weight": 1.1},
+			],
+			"cursed_slots": [
+				{"x": 176.0, "surface_y": 148.0},
 			],
 		},
 	]

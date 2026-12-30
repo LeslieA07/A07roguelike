@@ -23,7 +23,9 @@ const FALLBACK_MEDIA_ID := "filler_media"
 const FALLBACK_HEAL := 20
 const FALLBACK_MEDIA := 8
 
-enum Phase { COMBAT, CLEARED, REWARD, EVENT, FINISHED }
+const SHRINE_ZONE := 28.0
+
+enum Phase { COMBAT, CLEARED, REWARD, EVENT, CURSE, FINISHED }
 
 var debug_seed: int = -1
 var debug_block_scene_change := false
@@ -36,6 +38,7 @@ var _rng := RandomNumberGenerator.new()
 
 var _camera: GameCamera
 var _backdrop: ChapterBackdrop
+var _shrine_visuals: ShrineVisuals
 var _player: Player
 var _hud # GrayboxHud
 var _hud_canvas # HudCanvas（内部类）
@@ -45,6 +48,7 @@ var _solids: Array[StaticBody2D] = []
 var _platforms: Array[StaticBody2D] = []
 var _ladders: Array[Area2D] = []
 var _enemies: Array[DummyEnemy] = []
+var _shrines: Array[Dictionary] = []
 var _active_seed: int = 0
 var _last_safe_pos := Vector2.ZERO
 var _settled := false
@@ -59,6 +63,10 @@ var _reward_context := "elite"
 var _event_data: Dictionary = {}
 var _event_choices: Array[Dictionary] = []
 var _event_selected := 0
+var _curse_shrine_idx := -1
+var _curse_prev_phase := Phase.COMBAT
+var _curse_selected := 0
+var _curse_item: Dictionary = {}
 
 
 func _ready() -> void:
@@ -88,6 +96,11 @@ func _build_stage() -> void:
     _backdrop = ChapterBackdrop.new()
     _backdrop.name = "Backdrop"
     add_child(_backdrop)
+
+    _shrine_visuals = ShrineVisuals.new()
+    _shrine_visuals.name = "CursedShrines"
+    _shrine_visuals.chapter = self
+    add_child(_shrine_visuals)
 
     _player = Player.new()
     _player.name = "Player"
@@ -123,6 +136,7 @@ func _enter_room(index: int) -> void:
     _build_solids(width)
     _build_platforms()
     _build_ladders()
+    _build_shrines()
     _backdrop.setup(_room)
     _backdrop.set_exit_open(false)
 
@@ -239,6 +253,37 @@ func _spawn_enemy(def: Dictionary) -> void:
     _enemies.append(e)
 
 
+func _build_shrines() -> void:
+    _shrines.clear()
+    for data in _room.get("cursed_shrines", []):
+        var sd: Dictionary = data
+        _shrines.append({
+            "item_id": str(sd.get("item_id", "")),
+            "x": float(sd.get("x", 0.0)),
+            "surface_y": float(sd.get("surface_y", ChapterGen.BASE_Y)),
+            "taken": false,
+        })
+    if _shrine_visuals != null:
+        _shrine_visuals.queue_redraw()
+
+
+func _nearest_shrine_index() -> int:
+    if _player == null:
+        return -1
+    var best := -1
+    var best_d := SHRINE_ZONE
+    for i in _shrines.size():
+        var s: Dictionary = _shrines[i]
+        if bool(s.get("taken", false)):
+            continue
+        var dx := absf(_player.position.x - float(s["x"]))
+        var dy := absf((_player.position.y + PLAYER_HALF_HEIGHT) - float(s["surface_y"]))
+        if dx <= best_d and dy <= 24.0:
+            best_d = dx
+            best = i
+    return best
+
+
 func _clear_room() -> void:
     for e in _enemies:
         if is_instance_valid(e):
@@ -256,6 +301,9 @@ func _clear_room() -> void:
         if is_instance_valid(l):
             l.queue_free()
     _ladders.clear()
+    _shrines.clear()
+    if _shrine_visuals != null:
+        _shrine_visuals.queue_redraw()
     _clear_projectiles()
 
 
@@ -270,10 +318,14 @@ func _clear_projectiles() -> void:
 func _process(delta: float) -> void:
     if (phase == Phase.COMBAT or phase == Phase.CLEARED) and not get_tree().paused:
         _run_time_sec += delta
+    if _shrine_visuals != null and not _shrines.is_empty():
+        _shrine_visuals.queue_redraw()
     if _ui == null or _player == null:
         return
     if phase == Phase.CLEARED and not get_tree().paused and _player.position.x >= room_width() - EXIT_ZONE:
         _ui.set_prompt("F · 进入下一间")
+    elif (phase == Phase.COMBAT or phase == Phase.CLEARED) and not get_tree().paused and _nearest_shrine_index() >= 0:
+        _ui.set_prompt("F · 端详晦龛")
     else:
         _ui.set_prompt("")
 
@@ -281,7 +333,7 @@ func _process(delta: float) -> void:
 func _physics_process(_delta: float) -> void:
     if _player == null or get_tree().paused:
         return
-    if phase == Phase.FINISHED or phase == Phase.EVENT or phase == Phase.REWARD:
+    if phase == Phase.FINISHED or phase == Phase.EVENT or phase == Phase.REWARD or phase == Phase.CURSE:
         return
     if _player.is_on_floor() and _player.velocity.y >= -0.01:
         var grounded := _safe_ground_at(_player.position)
@@ -542,6 +594,60 @@ func _resolve_event_choice(index: int) -> void:
         _finish_run("cleared")
 
 
+# ───────────────────────────── 晦龛（诅咒遗物） ─────────────────────────────
+
+func _try_open_shrine() -> bool:
+    if (phase != Phase.COMBAT and phase != Phase.CLEARED) or get_tree().paused:
+        return false
+    var idx := _nearest_shrine_index()
+    if idx < 0:
+        return false
+    var shrine: Dictionary = _shrines[idx]
+    var item := GameState.cursed_item_def(str(shrine.get("item_id", "")))
+    if item.is_empty():
+        return false
+    _curse_shrine_idx = idx
+    _curse_prev_phase = phase
+    _curse_selected = 0
+    _curse_item = item
+    phase = Phase.CURSE
+    get_tree().paused = true
+    GameState.set_fire_paused(true)
+    _hud.visible = false
+    _ui.set_prompt("")
+    _ui.show_curse(_curse_item, _curse_selected)
+    return true
+
+
+func _resolve_curse_choice(index: int) -> void:
+    if phase != Phase.CURSE:
+        return
+    if index == 0 and _curse_shrine_idx >= 0 and _curse_shrine_idx < _shrines.size():
+        var item_id := str(_curse_item.get("id", ""))
+        var item_name := str(_curse_item.get("name", ""))
+        var trigger_quote := str(_curse_item.get("trigger_quote", ""))
+        GameState.grant_item(item_id)
+        _shrines[_curse_shrine_idx]["taken"] = true
+        Sfx.play("offering", -6.0, 0.86)
+        if trigger_quote != "":
+            EventBus.run_event.emit("「%s」 %s" % [item_name, trigger_quote])
+        else:
+            EventBus.run_event.emit("已拾取诅咒遗物「%s」" % item_name)
+    _close_curse_modal()
+
+
+func _close_curse_modal() -> void:
+    phase = _curse_prev_phase
+    _curse_shrine_idx = -1
+    _curse_item = {}
+    _ui.hide_modal()
+    _hud.visible = true
+    get_tree().paused = false
+    GameState.set_fire_paused(false)
+    if _shrine_visuals != null:
+        _shrine_visuals.queue_redraw()
+
+
 # ───────────────────────────── UI 输入动作 ─────────────────────────────
 
 func ui_move(direction: int) -> void:
@@ -551,6 +657,9 @@ func ui_move(direction: int) -> void:
     elif phase == Phase.EVENT and not _event_choices.is_empty():
         _event_selected = posmod(_event_selected + direction, _event_choices.size())
         _ui.show_event(_event_data, _event_selected, GameState.spirit_media)
+    elif phase == Phase.CURSE:
+        _curse_selected = posmod(_curse_selected + direction, 2)
+        _ui.show_curse(_curse_item, _curse_selected)
 
 
 func ui_select(index: int) -> void:
@@ -560,6 +669,9 @@ func ui_select(index: int) -> void:
     elif phase == Phase.EVENT and index >= 0 and index < _event_choices.size():
         _event_selected = index
         _ui.show_event(_event_data, _event_selected, GameState.spirit_media)
+    elif phase == Phase.CURSE and (index == 0 or index == 1):
+        _curse_selected = index
+        _ui.show_curse(_curse_item, _curse_selected)
 
 
 func ui_confirm() -> void:
@@ -567,6 +679,8 @@ func ui_confirm() -> void:
         _take_reward_option(_reward_selected)
     elif phase == Phase.EVENT:
         _resolve_event_choice(_event_selected)
+    elif phase == Phase.CURSE:
+        _resolve_curse_choice(_curse_selected)
 
 
 # ───────────────────────────── 离开 / 死亡 / 结算 ─────────────────────────────
@@ -585,6 +699,8 @@ func current_phase_name() -> String:
             return "reward"
         Phase.EVENT:
             return "event"
+        Phase.CURSE:
+            return "curse"
         Phase.FINISHED:
             return "finished"
     return "unknown"
@@ -636,7 +752,7 @@ func _on_player_died() -> void:
 
 
 func _abandon_run() -> void:
-    if phase == Phase.REWARD or phase == Phase.EVENT or phase == Phase.FINISHED:
+    if phase == Phase.REWARD or phase == Phase.EVENT or phase == Phase.CURSE or phase == Phase.FINISHED:
         return
     _finish_run("left")
     if not debug_block_scene_change:
@@ -716,6 +832,25 @@ func _unhandled_input(event: InputEvent) -> void:
         get_viewport().set_input_as_handled()
         return
 
+    if phase == Phase.CURSE:
+        match code:
+            KEY_A, KEY_LEFT:
+                ui_move(-1)
+            KEY_D, KEY_RIGHT:
+                ui_move(1)
+            KEY_ENTER, KEY_KP_ENTER, KEY_F, KEY_SPACE:
+                ui_confirm()
+            KEY_1, KEY_KP_1:
+                ui_select(0)
+            KEY_2, KEY_KP_2:
+                ui_select(1)
+            KEY_ESCAPE:
+                _close_curse_modal()
+            _:
+                return
+        get_viewport().set_input_as_handled()
+        return
+
     match code:
         KEY_R:
             _restart()
@@ -725,9 +860,37 @@ func _unhandled_input(event: InputEvent) -> void:
             else:
                 _abandon_run()
         KEY_F, KEY_ENTER, KEY_KP_ENTER:
-            if phase == Phase.CLEARED:
+            if phase == Phase.CLEARED and _player.position.x >= room_width() - EXIT_ZONE:
                 _try_exit()
+            else:
+                _try_open_shrine()
         _:
             return
     if get_viewport() != null:
         get_viewport().set_input_as_handled()
+
+
+class ShrineVisuals extends Node2D:
+    var chapter
+
+    func _draw() -> void:
+        if chapter == null:
+            return
+        var t := float(Time.get_ticks_msec()) * 0.004
+        for s in chapter._shrines:
+            var taken := bool(s.get("taken", false))
+            var x := roundf(float(s.get("x", 0.0)))
+            var y := roundf(float(s.get("surface_y", 238.0)))
+            # 石座底座与细柱
+            draw_rect(Rect2(x - 8.0, y - 4.0, 16.0, 4.0), Color(0.18, 0.14, 0.18))
+            draw_rect(Rect2(x - 5.0, y - 16.0, 10.0, 12.0), Color(0.12, 0.09, 0.13))
+            draw_rect(Rect2(x - 7.0, y - 18.0, 14.0, 2.0), Color(0.28, 0.21, 0.27))
+            if not taken:
+                var pulse := 0.55 + 0.45 * sin(t + x * 0.1)
+                var bob := roundf(sin(t * 1.2 + x * 0.1) * 1.5)
+                draw_rect(Rect2(x - 3.0, y - 28.0 + bob, 6.0, 6.0), Color(0.84, 0.44, 0.62, 0.30 * pulse))
+                draw_rect(Rect2(x - 2.0, y - 27.0 + bob, 4.0, 4.0), Color(0.92, 0.54, 0.72, 0.92))
+                draw_rect(Rect2(x - 1.0, y - 26.0 + bob, 2.0, 2.0), Color(1.0, 0.90, 0.94, 0.98))
+            else:
+                # 已取走：暗灰残迹
+                draw_rect(Rect2(x - 2.0, y - 20.0, 4.0, 2.0), Color(0.22, 0.19, 0.22, 0.6))

@@ -6,6 +6,7 @@ class_name ChapterUi
 const MODE_NONE := "none"
 const MODE_REWARD := "reward"
 const MODE_EVENT := "event"
+const MODE_CURSE := "curse"
 const MODE_RESULT := "result"
 
 var mode := MODE_NONE
@@ -17,6 +18,7 @@ var media := 0
 var event_title := ""
 var event_subtitle := ""
 var event_body := ""
+var curse_item: Dictionary = {}
 var result_kind := ""
 var result_offering := 0
 var result_media := 0
@@ -88,6 +90,17 @@ func show_event(data: Dictionary, selected_index: int, media_now: int) -> void:
     _redraw()
 
 
+func show_curse(item: Dictionary, selected_index: int) -> void:
+    mode = MODE_CURSE
+    options.clear()
+    choices.clear()
+    curse_item = item
+    selected = clampi(selected_index, 0, 1)
+    _toast = ""
+    _toast_t = 0.0
+    _redraw()
+
+
 func show_result(kind: String, offering_now: int, media_now: int, items: Array[String]) -> void:
     mode = MODE_RESULT
     options.clear()
@@ -151,6 +164,8 @@ class Board extends Control:
                 _draw_reward()
             ChapterUi.MODE_EVENT:
                 _draw_event()
+            ChapterUi.MODE_CURSE:
+                _draw_curse()
             ChapterUi.MODE_RESULT:
                 _draw_result()
         _draw_prompt()
@@ -212,6 +227,8 @@ class Board extends Control:
                 return Color(0.62, 0.82, 0.94)
             "补给":
                 return Color(0.66, 0.86, 0.66)
+            "诅咒":
+                return Color(0.84, 0.44, 0.62)
             _:
                 return Color(0.80, 0.76, 0.70)
 
@@ -299,6 +316,36 @@ class Board extends Control:
             var desc_col := Color(0.88, 0.85, 0.82) if is_selected else Color(0.66, 0.63, 0.62)
             draw_string(_font, Vector2(row.position.x + 12.0, row.position.y + 27.0), str(c.get("desc", "")), HORIZONTAL_ALIGNMENT_LEFT, row.size.x - 24.0, 8, desc_col)
         draw_string(_font, Vector2(0, 259), "A/D 选择 · Enter / F 确认 · 灵媒 × %d" % ui.media, HORIZONTAL_ALIGNMENT_CENTER, 480, 8, Color(0.72, 0.69, 0.68))
+
+    func _draw_curse() -> void:
+        draw_rect(Rect2(0, 0, 480, 270), Color(0.0, 0.0, 0.0, 0.72))
+        var accent := Color(0.84, 0.44, 0.62)
+        var panel := Rect2(76, 28, 328, 214)
+        draw_rect(Rect2(panel.position.x + 3.0, panel.position.y + 3.0, panel.size.x, panel.size.y), Color(0.0, 0.0, 0.0, 0.40))
+        draw_rect(panel, Color(0.052, 0.040, 0.052, 0.985))
+        draw_rect(panel, Color(accent.r, accent.g, accent.b, 0.72), false, 1.0)
+        draw_rect(Rect2(panel.position.x, panel.position.y, panel.size.x, 2.0), accent)
+        var item_name := str(ui.curse_item.get("name", ""))
+        draw_string(_font, Vector2(0, 50), "晦龛 · 诅咒遗物", HORIZONTAL_ALIGNMENT_CENTER, 480, 9, accent)
+        draw_string(_font, Vector2(0, 72), item_name, HORIZONTAL_ALIGNMENT_CENTER, 480, 17, Color(0.98, 0.92, 0.94))
+        draw_rect(Rect2(panel.position.x + 28.0, 81.0, panel.size.x - 56.0, 1.0), Color(accent.r, accent.g, accent.b, 0.36))
+        var quote_lines := str(ui.curse_item.get("quote", "")).split("\n")
+        var qy := 100.0
+        for i in mini(quote_lines.size(), 4):
+            draw_string(_font, Vector2(0, qy + float(i) * 14.0), quote_lines[i], HORIZONTAL_ALIGNMENT_CENTER, 480, 10, Color(0.94, 0.88, 0.90))
+        draw_rect(Rect2(panel.position.x + 48.0, 155.0, panel.size.x - 96.0, 1.0), Color(0.45, 0.35, 0.40, 0.45))
+        var desc_lines := str(ui.curse_item.get("desc", "")).split("\n")
+        for i in mini(desc_lines.size(), 2):
+            var col := Color(0.82, 0.88, 0.78) if i == 0 else Color(0.94, 0.62, 0.60)
+            draw_string(_font, Vector2(0, 171.0 + float(i) * 13.0), desc_lines[i], HORIZONTAL_ALIGNMENT_CENTER, 480, 8, col)
+        var labels := ["收下", "离开"]
+        for i in 2:
+            var btn := Rect2(142.0 + float(i) * 108.0, 198.0, 88.0, 26.0)
+            var is_sel := i == ui.selected
+            draw_rect(btn, Color(0.20, 0.11, 0.16, 0.98) if is_sel else Color(0.08, 0.065, 0.075, 0.94))
+            draw_rect(btn, accent if is_sel else Color(0.32, 0.26, 0.30, 0.90), false, 1.5 if is_sel else 1.0)
+            draw_string(_font, Vector2(btn.position.x, btn.position.y + 17.0), labels[i], HORIZONTAL_ALIGNMENT_CENTER, btn.size.x, 10, Color(1.0, 0.95, 0.96) if is_sel else Color(0.72, 0.66, 0.70))
+        draw_string(_font, Vector2(0, 256), "A/D 切换 · Enter / F 确认 · Esc 离开", HORIZONTAL_ALIGNMENT_CENTER, 480, 8, Color(0.72, 0.66, 0.70))
 
     func _draw_result() -> void:
         draw_rect(Rect2(0, 0, 480, 270), Color(0.0, 0.0, 0.0, 0.74))
