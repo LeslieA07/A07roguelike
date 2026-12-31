@@ -26,22 +26,22 @@ const FADE_QUIT_TIME := 0.42
 const DOOR_FADE_TIME := 0.45
 const DOOR_TEXT_MIN_TIME := 0.8
 const DOOR_RETURN_FADE_TIME := 0.5
-const CAME_BACK_TIME := 3.6
+const CAME_BACK_TIME := 2.0
 
 ## 当前灰盒测试场里真正可按出来的操作（含顺面双段蓄力 / 逆面蓄力突刺）。
 const HELP_LINES: Array[String] = [
-	"移动 A/D ←→  跳跃 空格  冲刺 Shift  换面 Q  交互 F  重开 R",
+	"移动 A/D ←→  跳 空格  冲刺 Shift  换面 Q  交互 F  重开 R",
 	"普攻/重击  鼠标左键 或 J：点按普攻，长按蓄力",
-	"顺面：先挥斧，随后蓄力；一/二段闪光，二段伤害最高",
-	"　　　蓄力中仍可移动但会减速 · E 杖芒贯穿",
-	"逆面：长按立刻蓄力（红光）并加速拖尾；松开向前突刺",
-	"　　　下一刀强化；右键/K 弹刀 · E 旋刃",
-	"偏执每 2.5 秒 +1 层（上限 5）；换面清空内爆；Esc 回大厅",
+	"顺面：先挥斧再蓄力；一/二段闪金，二段伤害最高",
+	"　　　蓄力中移动减速 · 右键/K 格挡 · E 杖芒贯穿",
+	"逆面：长按立刻蓄力（红光）加速拖尾；松开突刺",
+	"　　　下一刀强化 · 右键/K 弹刀 · E 旋刃",
+	"偏执 2.5s +1 层(上限5)；换面清空内爆；Esc 回大厅",
 ]
 const HELP_NOTE_LINES: Array[String] = [
-	"蓄力条在右上：顺面一/二段闪金光，逆面成形闪红光",
-	"蓄力时角色与界面会抖；逆面拖尾加速，重击/强化斩震屏",
-	"弹刀可弹近战/飞行物，按空硬直；完美格挡 0.18 秒 +4 祭品",
+	"头顶蓄力条：顺面一/二段闪金光，逆面成形闪红光",
+	"蓄力时角色与界面微抖；逆面加速拖尾，重击/强化斩震屏",
+	"弹刀可弹近战与飞行物，空按硬直；完美格挡 0.18s +4 祭品",
 	"大厅：A/D 走动，F 交互，Q 翻面；找老祭司领恩典、小贩买赎罪券",
 	"灰盒：B 定身 / 恢复全部假人（原地不动、不攻击）",
 ]
@@ -58,8 +58,8 @@ var backdrop: HomeBackdrop
 var _overlay: Overlay
 var _last_mouse := Vector2(-1.0, -1.0)
 var _logo_tex: Texture2D
-var _font_bold: SystemFont
-var _font_body: SystemFont
+var _font_bold: Font
+var _font_body: Font
 var _bgm_player: AudioStreamPlayer
 var _bgm_linear: float = 0.0
 
@@ -144,17 +144,8 @@ func bgm_linear_volume() -> float:
 
 
 func _build_fonts() -> void:
-	_font_bold = _make_font(true)
-	_font_body = _make_font(false)
-
-
-func _make_font(bold: bool) -> SystemFont:
-	var f := SystemFont.new()
-	f.font_names = PackedStringArray([
-		"Microsoft YaHei", "SimHei", "Noto Sans SC", "Noto Sans CJK SC", "PingFang SC", "sans-serif",
-	])
-	f.font_weight = 700 if bold else 400
-	return f
+	_font_bold = UiStyle.font_bold()
+	_font_body = UiStyle.font()
 
 
 func _toggle_fullscreen() -> void:

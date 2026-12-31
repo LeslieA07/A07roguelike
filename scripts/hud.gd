@@ -18,9 +18,10 @@ class Floater:
 
 
 class HudCanvas extends Control:
-    const OFFERING_FLASH_TIME := 1.3
-    const FIRE_FLASH_TIME := 1.15
-    const FLOAT_LIFE := 0.9
+    const OFFERING_FLASH_TIME := 1.0
+    const BANNER_TIME := 1.8
+    const FIRE_FLASH_TIME := 0.75
+    const FLOAT_LIFE := 0.75
     const CHARGE_UI_FADE_SPEED := 9.0
     const HP_LAG_HOLD := 0.32
     const HP_LAG_DRAIN_SPEED := 0.55
@@ -68,7 +69,8 @@ class HudCanvas extends Control:
         func pixel_offset() -> Vector2:
             return Vector2(roundf(pos.x), roundf(pos.y))
 
-    var _font: SystemFont
+    var _font: Font
+    var _font_bold: Font
     var _player: Player
     var _banner := ""
     var _banner_timer := 0.0
@@ -103,6 +105,8 @@ class HudCanvas extends Control:
     var _hp_lag_ratio := 1.0
     var _hp_lag_hold := 0.0
     var _hp_flash := 0.0
+    var _was_skill_ready := true
+    var _skill_ready_flash := 0.0
     var _bots_passive := false
     var _fire_flash_timer := 0.0
     ## 章节里没有「假人定身」测试开关，隐藏顶部中间那块提示。
@@ -112,8 +116,9 @@ class HudCanvas extends Control:
 
     func _ready() -> void:
         size = Vector2(480, 270)
-        _font = SystemFont.new()
-        _font.font_names = PackedStringArray(["Microsoft YaHei", "SimHei", "Noto Sans CJK SC", "PingFang SC", "sans-serif"])
+        mouse_filter = Control.MOUSE_FILTER_IGNORE
+        _font = UiStyle.font()
+        _font_bold = UiStyle.font_bold()
         _vitals_spring = UiSpring.new(160.0, 12.6, 8.0)
         _skill_spring = UiSpring.new(175.0, 14.4, 5.0)
         _offering_spring = UiSpring.new(170.0, 14.4, 5.0)
@@ -216,7 +221,7 @@ class HudCanvas extends Control:
         if _fire_flash_timer > 0.0:
             return
         _banner = text
-        _banner_timer = 8.0
+        _banner_timer = BANNER_TIME
 
     func _on_fire_triggered() -> void:
         _fire_flash_timer = FIRE_FLASH_TIME
@@ -257,12 +262,17 @@ class HudCanvas extends Control:
                 _init_player_tracking()
             _track_player_motion()
             _track_vitals(step_delta)
+            var ready_now := _player.skill_ready()
+            if ready_now and not _was_skill_ready:
+                _skill_ready_flash = 1.0
+            _was_skill_ready = ready_now
         _vitals_spring.advance(step_delta)
         _skill_spring.advance(step_delta)
         _offering_spring.advance(step_delta)
         _charge_spring.advance(step_delta)
         _update_ui_shake_offsets()
         _hp_flash = maxf(_hp_flash - step_delta * 3.6, 0.0)
+        _skill_ready_flash = maxf(_skill_ready_flash - step_delta * 4.2, 0.0)
         var showing_charge := is_instance_valid(_player) and (_player.is_charging() or _player.empowered_light_ready())
         if showing_charge:
             _capture_charge_view()
@@ -350,11 +360,12 @@ class HudCanvas extends Control:
         if is_instance_valid(_player):
             draw_set_transform(_vitals_offset, 0.0, Vector2.ONE)
             _draw_vitals()
-            draw_set_transform(_skill_offset, 0.0, Vector2.ONE)
-            _draw_skill_hint()
+            _draw_relic_strip()
             draw_set_transform(_offering_offset, 0.0, Vector2.ONE)
             _draw_offering_counter()
             _draw_floaters()
+            draw_set_transform(_skill_offset, 0.0, Vector2.ONE)
+            _draw_skill_hint()
             draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
             _draw_charge_meter()
         else:
@@ -367,76 +378,131 @@ class HudCanvas extends Control:
         _draw_bots_status()
 
         if _banner_timer > 0.0 and _banner != "":
-            draw_rect(Rect2(0, 104, 480, 34), Color(0.0, 0.0, 0.0, 0.72))
-            draw_string(_font, Vector2(0, 126), _banner, HORIZONTAL_ALIGNMENT_CENTER, 480, 11, Color(0.98, 0.93, 0.82))
+            var ba := 1.0
+            if _banner_timer > BANNER_TIME - 0.15:
+                ba = clampf((BANNER_TIME - _banner_timer) / 0.15, 0.0, 1.0)
+            elif _banner_timer < 0.4:
+                ba = clampf(_banner_timer / 0.4, 0.0, 1.0)
+            var sz := UiStyle.snap_size(11, _banner)
+            var tw := _font.get_string_size(_banner, HORIZONTAL_ALIGNMENT_LEFT, -1, sz).x
+            var bw := clampf(tw + 22.0, 104.0, 340.0)
+            var bx := roundf((480.0 - bw) * 0.5)
+            var b_rect := Rect2(bx, 46.0, bw, 20.0)
+            UiStyle.draw_compact_box(self, b_rect, UiStyle.COL_GOLD, 0.88 * ba, Color(0.03, 0.024, 0.020, 0.72))
+            UiStyle.draw_text_shadow(self, _font, Vector2(bx, 60.0), _banner, HORIZONTAL_ALIGNMENT_CENTER, bw, 11, Color(UiStyle.COL_INK.r, UiStyle.COL_INK.g, UiStyle.COL_INK.b, ba))
 
-        # 火力全开：槽满自动触发时的全屏短闪（只是表现，不再让时间变慢，也不硬控敌人）
+        # 火力全开：邪教朋克窄边压暗 + 靠上碑文短标题 + 上浮火星（不遮挡屏幕中央战斗区）
         if _fire_flash_timer > 0.0:
             var alpha := clampf(_fire_flash_timer / FIRE_FLASH_TIME, 0.0, 1.0)
-            draw_rect(Rect2(0, 0, 480, 270), Color(1.0, 0.55, 0.18, 0.14 * alpha))
-            draw_rect(Rect2(0, 0, 480, 3), Color(1.0, 0.78, 0.40, 0.85 * alpha))
-            draw_rect(Rect2(0, 267, 480, 3), Color(1.0, 0.78, 0.40, 0.85 * alpha))
-            draw_string(_font, Vector2(0, 154), "火 力 全 开", HORIZONTAL_ALIGNMENT_CENTER, 480, 30, Color(1.0, 0.93, 0.72, alpha))
-            draw_string(_font, Vector2(0, 174), "伤害 +20% · 技能冷却 -50%", HORIZONTAL_ALIGNMENT_CENTER, 480, 10, Color(1.0, 0.86, 0.64, 0.92 * alpha))
+            var progress := 1.0 - alpha
+            draw_rect(Rect2(0, 0, 480, 270), Color(0.55, 0.14, 0.06, 0.12 * alpha))
+            draw_rect(Rect2(0, 0, 480, 10), Color(0.06, 0.02, 0.02, 0.68 * alpha))
+            draw_rect(Rect2(0, 260, 480, 10), Color(0.06, 0.02, 0.02, 0.68 * alpha))
+            draw_rect(Rect2(0, 10, 480, 1), Color(1.0, 0.74, 0.34, 0.84 * alpha))
+            draw_rect(Rect2(0, 259, 480, 1), Color(1.0, 0.74, 0.34, 0.84 * alpha))
+            for k in 8:
+                var sx := fmod(38.0 + float(k) * 56.0 + sin(_ui_time * 3.0 + float(k)) * 8.0, 470.0)
+                var sy := 256.0 - progress * (80.0 + float((k * 29) % 60))
+                draw_rect(Rect2(roundf(sx), roundf(sy), 2.0, 2.0), Color(1.0, 0.78, 0.36, 0.76 * alpha))
+            var title_y := roundf(84.0 - progress * 4.0)
+            draw_string_outline(_font_bold, Vector2(0, title_y), "躯 壳 过 载", HORIZONTAL_ALIGNMENT_CENTER, 480, 20, 2, Color(0.10, 0.02, 0.02, 0.92 * alpha))
+            draw_string(_font_bold, Vector2(0, title_y), "躯 壳 过 载", HORIZONTAL_ALIGNMENT_CENTER, 480, 20, Color(1.0, 0.90, 0.62, alpha))
+            UiStyle.draw_text_shadow(self, _font, Vector2(0, title_y + 16.0), "伤害 +20% · 技能冷却 -50%", HORIZONTAL_ALIGNMENT_CENTER, 480, 10, Color(1.0, 0.84, 0.58, 0.90 * alpha))
 
     func _draw_vitals() -> void:
-        # 左上角只留：血条 + 偏执
+        # 左上角：邪教朋克切角血条 + 偏执符格（不画顺面/逆面显示框）
         var is_devout := _player.face == Player.Face.DEVOUT
-        var accent := Color(0.91, 0.71, 0.29) if is_devout else Color(0.78, 0.28, 0.20)
-        draw_rect(Rect2(8, 8, 164, 36), Color(0.0, 0.0, 0.0, 0.48))
-        draw_rect(Rect2(8, 8, 164, 1), Color(accent.r, accent.g, accent.b, 0.7))
+        var accent := UiStyle.COL_GOLD if is_devout else UiStyle.COL_CRIMSON
+        UiStyle.draw_compact_box(self, Rect2(8, 8, 164, 36), accent, 0.96, Color(0.045, 0.036, 0.032, 0.78))
+        UiStyle.draw_icon(self, "icon_heart", Vector2(13, 13))
 
         var hp_ratio := clampf(float(_player.hp) / float(maxf(_player.max_hp, 1)), 0.0, 1.0)
         var lag_ratio := clampf(_hp_lag_ratio, hp_ratio, 1.0)
-        # 条体收窄到 108，把完整生命数字留在面板内，不再被右侧火力槽压住。
-        draw_rect(Rect2(14, 14, 108, 8), Color(0.15, 0.13, 0.12))
+        var bar_x := 25.0
+        var bar_w := 98.0
+        draw_rect(Rect2(bar_x, 14, bar_w, 8), Color(0.13, 0.10, 0.09, 0.98))
+        draw_rect(Rect2(bar_x, 14, bar_w, 8), Color(0.32, 0.25, 0.20, 0.85), false, 1.0)
         if lag_ratio > hp_ratio + 0.002:
-            draw_rect(Rect2(14, 14, 108.0 * lag_ratio, 8), Color(0.96, 0.55, 0.29, 0.95))
-            draw_rect(Rect2(14.0 + 108.0 * lag_ratio - 1.0, 14, 1.0, 8), Color(1.0, 0.91, 0.74, 0.92))
-        draw_rect(Rect2(14, 14, 108.0 * hp_ratio, 8), Color(0.90, 0.86, 0.76))
+            draw_rect(Rect2(bar_x + 1.0, 15, (bar_w - 2.0) * lag_ratio, 6), Color(0.96, 0.55, 0.29, 0.95))
+            draw_rect(Rect2(bar_x + 1.0 + (bar_w - 2.0) * lag_ratio - 1.0, 15, 1.0, 6), Color(1.0, 0.91, 0.74, 0.92))
+        var hp_fill := (bar_w - 2.0) * hp_ratio
+        if hp_fill > 0.0:
+            draw_rect(Rect2(bar_x + 1.0, 15, hp_fill, 6), Color(0.88, 0.84, 0.74))
+            draw_rect(Rect2(bar_x + 1.0, 15, hp_fill, 1), Color(1.0, 0.97, 0.88, 0.65))
         if _hp_flash > 0.0:
-            draw_rect(Rect2(14, 14, 108.0 * hp_ratio, 8), Color(1.0, 0.96, 0.84, 0.50 * _hp_flash))
-            draw_rect(Rect2(14, 14, 108, 1), Color(1.0, 0.96, 0.86, 0.55 * _hp_flash))
-        draw_rect(Rect2(14, 22, 108, 1), Color(accent.r, accent.g, accent.b, 0.55))
-        draw_string(_font, Vector2(127, 22), "%d/%d" % [_player.hp, _player.max_hp], HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Color(0.92, 0.88, 0.80))
+            draw_rect(Rect2(bar_x + 1.0, 15, hp_fill, 6), Color(1.0, 0.96, 0.84, 0.55 * _hp_flash))
+            draw_rect(Rect2(bar_x, 14, bar_w, 1), Color(1.0, 0.96, 0.86, 0.65 * _hp_flash))
+        UiStyle.draw_text_shadow(self, _font, Vector2(127, 22), "%d/%d" % [_player.hp, _player.max_hp], HORIZONTAL_ALIGNMENT_LEFT, -1, 10, UiStyle.COL_INK)
 
-        draw_string(_font, Vector2(14, 38), "偏执", HORIZONTAL_ALIGNMENT_LEFT, -1, 8, Color(0.80, 0.76, 0.70))
+        UiStyle.draw_text_shadow(self, _font, Vector2(13, 38), "偏执", HORIZONTAL_ALIGNMENT_LEFT, -1, 9, UiStyle.COL_INK_MUTED)
         for i in Player.OBSESSION_MAX:
             var rect := Rect2(42 + i * 11, 29, 8, 9)
+            draw_rect(rect, Color(0.14, 0.12, 0.11, 0.95))
             if i < _player.obsession_stacks:
-                draw_rect(rect, accent)
+                draw_rect(Rect2(rect.position.x + 1.0, rect.position.y + 1.0, 6.0, 7.0), accent)
+                draw_rect(Rect2(rect.position.x + 2.0, rect.position.y + 2.0, 4.0, 1.0), Color(1.0, 0.96, 0.84, 0.55))
+                draw_rect(rect, Color(accent.r, accent.g, accent.b, 0.95), false, 1.0)
             else:
-                draw_rect(rect, Color(0.25, 0.23, 0.21))
+                draw_rect(rect, Color(0.32, 0.28, 0.24, 0.85), false, 1.0)
+
+    func _draw_relic_strip() -> void:
+        # 左上角血条下方：已持有道具与诅咒遗物的迷你图标条（鼠标悬停可看名称与简述）
+        if GameState.run_items.is_empty():
+            return
+        var mouse := get_viewport().get_mouse_position() - _vitals_offset
+        var hovered_def: Dictionary = {}
+        var hovered_pos := Vector2.ZERO
+        var count := GameState.run_items.size()
+        var max_show := mini(count, 10)
+        for i in max_show:
+            var item_id := GameState.run_items[i]
+            var def := GameState.item_def(item_id)
+            var kind := str(def.get("type", ""))
+            var col := UiStyle.type_color(kind)
+            var slot := Rect2(8.0 + float(i) * 15.0, 47.0, 13.0, 13.0)
+            var is_curse := kind == "诅咒"
+            var bg := Color(0.10, 0.05, 0.09, 0.88) if is_curse else Color(0.05, 0.04, 0.036, 0.84)
+            draw_rect(slot, bg)
+            draw_rect(slot, Color(col.r, col.g, col.b, 0.82 if is_curse else 0.58), false, 1.0)
+            UiStyle.draw_icon(self, UiStyle.relic_icon_name(kind), slot.position + Vector2(1.5, 1.5))
+            if slot.has_point(mouse):
+                hovered_def = def
+                hovered_pos = Vector2(slot.position.x, slot.end.y + 4.0)
+        if count > max_show:
+            UiStyle.draw_text_shadow(self, _font, Vector2(8.0 + float(max_show) * 15.0 + 2.0, 57.0), "+%d" % (count - max_show), HORIZONTAL_ALIGNMENT_LEFT, -1, 9, UiStyle.COL_INK_MUTED)
+        if not hovered_def.is_empty():
+            var h_kind := str(hovered_def.get("type", ""))
+            var h_col := UiStyle.type_color(h_kind)
+            var tip := Rect2(clampf(hovered_pos.x, 8.0, 290.0), hovered_pos.y, 180.0, 34.0)
+            UiStyle.draw_compact_box(self, tip, h_col, 0.96, Color(0.04, 0.032, 0.038, 0.94))
+            UiStyle.draw_text_shadow(self, _font_bold, Vector2(tip.position.x + 6.0, tip.position.y + 12.0), "%s · %s" % [str(hovered_def.get("name", "")), h_kind], HORIZONTAL_ALIGNMENT_LEFT, tip.size.x - 12.0, 10, h_col)
+            var first_line := str(hovered_def.get("desc", "")).split("\n")[0]
+            if first_line.length() > 20:
+                first_line = first_line.substr(0, 19) + "…"
+            UiStyle.draw_text_shadow(self, _font, Vector2(tip.position.x + 6.0, tip.position.y + 26.0), first_line, HORIZONTAL_ALIGNMENT_LEFT, tip.size.x - 12.0, 9, UiStyle.COL_INK)
 
     func _draw_offering_counter() -> void:
-        # 底部中间：祭品 × N（按个数获得与计算）
-        # 底部统一垫一层很淡的暗带，避免亮地板/特效经过时吞掉小字。
-        draw_rect(Rect2(0, 242, 480, 28), Color(0.02, 0.015, 0.012, 0.42))
+        # 底部中间：祭品 × N（像素香炉图标 + 顺/逆细分）
+        draw_rect(Rect2(0, 240, 480, 30), Color(0.02, 0.015, 0.012, 0.48))
+        draw_rect(Rect2(0, 240, 480, 1), Color(0.45, 0.36, 0.25, 0.28))
         var total := GameState.offering_total
         var label := "祭品 × %d" % total
-        var text_w := _font.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, 13).x
-        var ix := roundf(240.0 - (text_w + 14.0) * 0.5)
-        var iy := 256.0
-        # 小香炉图标
-        draw_rect(Rect2(ix + 1, iy - 9, 1.5, 7), Color("c9a24a"))
-        draw_rect(Rect2(ix + 5, iy - 10, 1.5, 8), Color("e8b44a"))
-        draw_rect(Rect2(ix, iy - 2, 8, 2), Color("8a6a34"))
-        draw_rect(Rect2(ix + 1, iy, 6, 3), Color("6b5a3c"))
-        draw_rect(Rect2(ix + 3, iy + 3, 2, 1.5), Color("4a3a28"))
-        draw_string(_font, Vector2(ix + 14, iy + 1), label, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(0.96, 0.91, 0.80))
-        draw_string(_font, Vector2(0, 267), "顺 %d  ·  逆 %d" % [GameState.offering_devout, GameState.offering_defiant], HORIZONTAL_ALIGNMENT_CENTER, 480, 8, Color(0.78, 0.72, 0.62, 0.95))
+        var text_w := _font_bold.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x
+        var ix := roundf(240.0 - (text_w + 15.0) * 0.5)
+        var iy := 255.0
+        UiStyle.draw_icon(self, "icon_incense", Vector2(ix, iy - 10.0))
+        UiStyle.draw_text_shadow(self, _font_bold, Vector2(ix + 14.0, iy), label, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, UiStyle.COL_INK)
+        UiStyle.draw_text_shadow(self, _font, Vector2(0, 267), "顺 %d  ·  逆 %d" % [GameState.offering_devout, GameState.offering_defiant], HORIZONTAL_ALIGNMENT_CENTER, 480, 9, Color(0.78, 0.72, 0.62, 0.95))
         _draw_spirit_media_counter()
 
 
     func _draw_spirit_media_counter() -> void:
-        # 右下角、技能的上一行：本局临时货币「灵媒」。
+        # 右下角技能槽左侧：本局临时货币「灵媒」。
         var label := spirit_media_text()
-        var color := Color(0.72, 0.86, 0.92, 0.94)
-        draw_string(_font, Vector2(0, 257), label, HORIZONTAL_ALIGNMENT_RIGHT, 472, 10, color)
         var w := _font.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, 10).x
-        var ix := 472.0 - w - 9.0
-        draw_rect(Rect2(ix, 250, 5, 5), Color(0.62, 0.82, 0.88, 0.9))
-        draw_rect(Rect2(ix + 1, 249, 3, 7), Color(0.62, 0.82, 0.88, 0.9))
+        var right_edge := 442.0
+        UiStyle.draw_icon(self, "icon_spirit_media", Vector2(right_edge - w - 13.0, 248.0))
+        UiStyle.draw_text_shadow(self, _font, Vector2(0, 258), label, HORIZONTAL_ALIGNMENT_RIGHT, right_edge, 10, UiStyle.COL_MEDIA)
 
 
     func _draw_bots_status() -> void:
@@ -444,12 +510,10 @@ class HudCanvas extends Control:
         if not show_bots_chip:
             return
         var accent := Color(0.46, 0.82, 0.88) if _bots_passive else Color(0.78, 0.68, 0.50)
-        var fill := Color(0.035, 0.085, 0.105, 0.88) if _bots_passive else Color(0.0, 0.0, 0.0, 0.48)
+        var fill := Color(0.035, 0.085, 0.105, 0.88) if _bots_passive else Color(0.04, 0.032, 0.028, 0.72)
         var ink := Color(0.80, 0.95, 0.97) if _bots_passive else Color(0.92, 0.86, 0.74)
-        draw_rect(BOTS_CHIP_RECT, fill)
-        draw_rect(BOTS_CHIP_RECT, Color(accent.r, accent.g, accent.b, 0.50 if _bots_passive else 0.30), false, 1.0)
-        draw_rect(Rect2(BOTS_CHIP_RECT.position.x, BOTS_CHIP_RECT.position.y, BOTS_CHIP_RECT.size.x, 1.0), Color(accent.r, accent.g, accent.b, 0.88))
-        draw_string(_font, Vector2(BOTS_CHIP_RECT.position.x, 21.0), bots_status_text(), HORIZONTAL_ALIGNMENT_CENTER, BOTS_CHIP_RECT.size.x, 9, ink)
+        UiStyle.draw_compact_box(self, BOTS_CHIP_RECT, accent, 0.95, fill)
+        UiStyle.draw_text_shadow(self, _font, Vector2(BOTS_CHIP_RECT.position.x, 21.0), bots_status_text(), HORIZONTAL_ALIGNMENT_CENTER, BOTS_CHIP_RECT.size.x, 9, ink)
 
 
     func _fire_panel_rect() -> Rect2:
@@ -471,29 +535,28 @@ class HudCanvas extends Control:
         if lockout:
             accent = Color(0.48, 0.46, 0.50)
         var ink := Color(1.0, 0.94, 0.82) if not lockout else Color(0.70, 0.69, 0.68)
-        draw_rect(rect, Color(0.06, 0.045, 0.035, 0.86))
-        draw_rect(rect, Color(accent.r, accent.g, accent.b, 0.90 if active else 0.42), false, 1.0)
-        draw_rect(Rect2(x, y, w, 1.0), Color(accent.r, accent.g, accent.b, 0.92 if active else 0.48))
+        UiStyle.draw_compact_box(self, rect, accent, 0.96, Color(0.06, 0.045, 0.035, 0.86))
         if active:
             draw_rect(rect.grow(1.0 + pulse), Color(1.0, 0.58, 0.20, 0.30 + 0.25 * pulse), false, 1.0)
         var status := "%d%%" % int(floorf(GameState.fire_progress() * 100.0 + 0.001))
         if active:
             status = "%.1fs" % GameState.fire_time_left
         elif lockout:
-            status = "封锁 %.1fs" % GameState.fire_lockout
-        draw_string(_font, Vector2(x + 8, y + 12), "火力全开", HORIZONTAL_ALIGNMENT_LEFT, -1, 9, ink if active else Color(0.92, 0.82, 0.66, 0.96))
-        draw_string(_font, Vector2(x + 8, y + 12), status, HORIZONTAL_ALIGNMENT_RIGHT, w - 16, 9, accent if active or lockout else ink)
-        var bar := Rect2(x + 8, y + 17, w - 16, 7)
-        draw_rect(bar, Color(0.16, 0.12, 0.09, 0.96))
-        var filled := bar.size.x * GameState.fire_progress()
+            status = "冷却 %.1fs" % GameState.fire_lockout
+        UiStyle.draw_text_shadow(self, _font, Vector2(x + 7, y + 12), "躯壳过载", HORIZONTAL_ALIGNMENT_LEFT, -1, 9, ink if active else Color(0.92, 0.82, 0.66, 0.96))
+        UiStyle.draw_text_shadow(self, _font, Vector2(x + 7, y + 12), status, HORIZONTAL_ALIGNMENT_RIGHT, w - 14, 9, accent if active or lockout else ink)
+        var bar := Rect2(x + 7, y + 17, w - 14, 7)
+        draw_rect(bar, Color(0.14, 0.10, 0.08, 0.96))
+        draw_rect(bar, Color(0.32, 0.24, 0.18, 0.75), false, 1.0)
+        var filled := (bar.size.x - 2.0) * GameState.fire_progress()
         if filled > 0.0:
             var fill_color := Color(1.0, 0.66, 0.26, 0.98) if active else Color(0.88, 0.58, 0.29, 0.94)
-            draw_rect(Rect2(bar.position.x, bar.position.y + 1, filled, bar.size.y - 2), fill_color)
-            draw_rect(Rect2(bar.position.x, bar.position.y + 1, filled, 1), Color(1.0, 0.88, 0.66, 0.50))
+            draw_rect(Rect2(bar.position.x + 1, bar.position.y + 1, filled, bar.size.y - 2), fill_color)
+            draw_rect(Rect2(bar.position.x + 1, bar.position.y + 1, filled, 1), Color(1.0, 0.88, 0.66, 0.55))
             if active:
                 var sweep := fmod(_ui_time * 72.0, bar.size.x + 20.0) - 10.0
-                var sx0 := maxf(bar.position.x, bar.position.x + sweep)
-                var sx1 := minf(bar.position.x + filled, bar.position.x + sweep + 14.0)
+                var sx0 := maxf(bar.position.x + 1, bar.position.x + 1 + sweep)
+                var sx1 := minf(bar.position.x + 1 + filled, bar.position.x + 1 + sweep + 14.0)
                 if sx1 > sx0:
                     draw_rect(Rect2(sx0, bar.position.y + 1, sx1 - sx0, bar.size.y - 2), Color(1.0, 0.96, 0.80, 0.62))
 
@@ -502,101 +565,79 @@ class HudCanvas extends Control:
         for i in _floaters.size():
             var floater := _floaters[i]
             var k := clampf(floater.t / FLOAT_LIFE, 0.0, 1.0)
-            var y := 242.0 - 20.0 * (1.0 - (1.0 - k) * (1.0 - k))
+            var y := 240.0 - 20.0 * (1.0 - (1.0 - k) * (1.0 - k))
             var alpha := 1.0 - k * k
             var text := "+%d" % floater.amount
             var pos := Vector2(0, y)
-            draw_string_outline(_font, pos, text, HORIZONTAL_ALIGNMENT_CENTER, 480, 11, 2, Color(0.05, 0.04, 0.03, 0.8 * alpha))
-            draw_string(_font, pos, text, HORIZONTAL_ALIGNMENT_CENTER, 480, 11, Color(1.0, 0.86, 0.48, alpha))
+            draw_string_outline(_font_bold, pos, text, HORIZONTAL_ALIGNMENT_CENTER, 480, 11, 2, Color(0.05, 0.04, 0.03, 0.8 * alpha))
+            draw_string(_font_bold, pos, text, HORIZONTAL_ALIGNMENT_CENTER, 480, 11, Color(1.0, 0.86, 0.48, alpha))
 
     func _draw_charge_meter() -> void:
-        # 顺面：蓄力条 + 一段刻度 + 二段满蓄扫光；逆面：触发即完成，松开后切到「强化普攻待发」。
-        if _charge_ui_alpha <= 0.01:
+        # 已移除右上角「顺面/逆面」大号文字显示框，改为贴近角色的极简 3px 像素蓄力条（保留全部内部状态与测试钩子）。
+        if _charge_ui_alpha <= 0.01 or not is_instance_valid(_player):
             return
         var a := _charge_ui_alpha
         var charging := _charge_view_charging
         var defiant := _charge_view_defiant
         var stage := _charge_view_stage
         var flash := _charge_view_flash
-        var pulse := 0.5 + 0.5 * sin(_ui_time * 8.0)
-        var accent := Color(0.96, 0.76, 0.36)
-        var title := "顺面 · 蓄力"
-        var status := "蓄力中"
-        var footer := "松开释放 · 一段起可破金框"
+        var pulse := 0.5 + 0.5 * sin(_ui_time * 9.0)
+        var accent := UiStyle.COL_GOLD
         var ready := false
         if defiant:
-            accent = Color(1.0, 0.49, 0.25)
+            accent = Color(1.0, 0.48, 0.24)
             ready = true
-            if charging:
-                title = "逆面 · 蓄力"
-                status = "蓄力完成"
-                footer = "松开突刺 · 强化普攻已待发" if _charge_view_empowered_ready else "松开突刺 · 下一击普攻强化"
-            else:
-                title = "逆面 · 强化普攻"
-                status = "待发"
-                footer = "下一次左键释放强化斩"
         elif charging:
             if stage >= 2:
-                accent = Color(1.0, 0.91, 0.62)
-                status = "二段 · 满蓄"
+                accent = UiStyle.COL_GOLD_BRIGHT
                 ready = true
             elif stage == 1:
-                accent = Color(1.0, 0.82, 0.44)
-                status = "一段"
+                accent = Color(1.0, 0.82, 0.42)
                 ready = true
-            if stage >= 1:
-                footer = "可破金框 · 空挥受重罚"
         if ready:
-            accent = accent.lerp(Color(1.0, 0.97, 0.85), 0.12 + 0.18 * pulse)
+            accent = accent.lerp(Color(1.0, 0.97, 0.86), 0.14 + 0.18 * pulse)
         if flash > 0.0:
-            accent = accent.lerp(Color(1.0, 0.98, 0.88), 0.72 * flash)
-        accent.a = 1.0
-        # 放在右上角留白区：不遮挡角色、敌人、挥砍弧光与突刺拖尾。
-        var panel := Rect2(296.0, 8.0, 176.0, 44.0)
-        var bar_x := 306.0
-        var bar_w := 156.0
-        draw_set_transform(_charge_offset, 0.0, Vector2.ONE)
-        draw_rect(panel, Color(0.045, 0.038, 0.032, 0.82 * a))
-        draw_rect(panel, Color(accent.r, accent.g, accent.b, (0.58 + 0.32 * pulse if ready else 0.45) * a), false, 1.0)
-        draw_rect(Rect2(panel.position.x, panel.position.y, panel.size.x, 2.0), Color(accent.r, accent.g, accent.b, 0.88 * a))
-        if flash > 0.0:
-            draw_rect(panel.grow(1.5 + 2.5 * flash), Color(accent.r, accent.g, accent.b, 0.58 * flash * a), false, 1.0)
-        draw_string(_font, Vector2(bar_x, 22), title, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Color(1.0, 0.95, 0.86, a))
-        var status_color := Color(accent.r, accent.g, accent.b, a) if ready else Color(0.86, 0.80, 0.69, a)
-        draw_string(_font, Vector2(bar_x, 22), status, HORIZONTAL_ALIGNMENT_RIGHT, bar_w, 9, status_color)
-        draw_rect(Rect2(bar_x, 28, bar_w, 7), Color(0.13, 0.11, 0.09, 0.96 * a))
+            accent = accent.lerp(Color(1.0, 0.98, 0.90), 0.72 * flash)
+        var screen_pos := _player.get_global_transform_with_canvas().origin
+        var bar_w := 34.0
+        var bar_x := clampf(roundf(screen_pos.x - bar_w * 0.5), 14.0, 466.0 - bar_w)
+        var bar_y := clampf(roundf(screen_pos.y - 36.0), 46.0, 232.0)
         var progress := _charge_view_progress if charging else (1.0 if ready else 0.0)
-        var filled := bar_w * progress
+        var filled := roundf(bar_w * progress)
+        # 1px 黑底边框 + 3px 像素条
+        draw_rect(Rect2(bar_x - 1.0, bar_y - 1.0, bar_w + 2.0, 5.0), Color(0.03, 0.02, 0.02, 0.86 * a))
+        draw_rect(Rect2(bar_x, bar_y, bar_w, 3.0), Color(0.15, 0.12, 0.10, 0.92 * a))
         if filled > 0.0:
-            draw_rect(Rect2(bar_x, 29, filled, 5), Color(accent.r, accent.g, accent.b, 0.96 * a))
-        if charging and not defiant and stage < 2:
-            draw_rect(Rect2(bar_x, 29, filled, 1), Color(1.0, 0.98, 0.86, 0.52 * a))
+            draw_rect(Rect2(bar_x, bar_y, filled, 3.0), Color(accent.r, accent.g, accent.b, 0.96 * a))
+            draw_rect(Rect2(bar_x, bar_y, filled, 1.0), Color(1.0, 0.98, 0.88, 0.50 * a))
         if not defiant:
-            var tick_x := bar_x + bar_w * Player.AXE_CHARGE_STAGE_1 / Player.AXE_CHARGE_STAGE_2
-            draw_rect(Rect2(roundf(tick_x), 27, 1, 9), Color(0.93, 0.86, 0.70, 0.55 * a))
-        # 满蓄 / 逆面亮条：一条沿进度条扫过的高光。
-        var full_ready := ready and (defiant or stage >= 2)
-        if full_ready and filled > 0.0:
-            var sweep := fmod(_ui_time * 68.0, bar_w + 24.0) - 12.0
-            var shim_y := 29.0 if charging and flash >= 0.15 else 32.0
-            var shim_h := 5.0 if shim_y == 29.0 else 2.0
-            var x_start := maxf(bar_x, bar_x + sweep)
-            var x_end := minf(bar_x + filled, bar_x + sweep + 18.0)
-            if x_end > x_start:
-                var shimmer_alpha := clampf(0.36 + 0.30 * pulse + 0.25 * flash, 0.0, 0.9)
-                draw_rect(Rect2(x_start, shim_y, x_end - x_start, shim_h), Color(1.0, 0.98, 0.88, shimmer_alpha * a))
+            var tick_x := roundf(bar_x + bar_w * Player.AXE_CHARGE_STAGE_1 / Player.AXE_CHARGE_STAGE_2)
+            draw_rect(Rect2(tick_x, bar_y - 1.0, 1.0, 5.0), Color(0.96, 0.90, 0.74, 0.78 * a))
         if flash > 0.0:
-            draw_rect(Rect2(bar_x, 29, filled, 5), Color(1.0, 0.98, 0.88, 0.56 * flash * a))
-            draw_rect(Rect2(bar_x - 3.0, 26, 3, 11), Color(accent.r, accent.g, accent.b, 0.70 * flash * a))
-            draw_rect(Rect2(bar_x + bar_w, 26, 3, 11), Color(accent.r, accent.g, accent.b, 0.70 * flash * a))
-        draw_string(_font, Vector2(bar_x, 45), footer, HORIZONTAL_ALIGNMENT_LEFT, -1, 8, Color(0.82 + 0.08 * flash, 0.75 + 0.08 * flash, 0.64 + 0.08 * flash, 0.96 * a))
-        draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+            draw_rect(Rect2(bar_x - 2.0, bar_y - 2.0, bar_w + 4.0, 7.0), Color(accent.r, accent.g, accent.b, 0.65 * flash * a), false, 1.0)
 
     func _draw_skill_hint() -> void:
-        # 右下角：E 技能与冷却（不影响左上角只留血条与偏执）
-        var text := "E %s" % _player.skill_name()
-        var color := Color(0.92, 0.86, 0.74, 0.92)
-        if not _player.skill_ready() and _player.state != Player.State.DEAD:
-            text += "  %.1fs" % _player.skill_cooldown_left()
-            color = Color(0.66, 0.62, 0.56, 0.85)
-        draw_string(_font, Vector2(0, 267), text, HORIZONTAL_ALIGNMENT_RIGHT, 472, 9, color)
+        # 右下角：实体像素 E 技能槽 + 垂直冷却遮罩 + 就绪闪光
+        var is_devout := _player.face == Player.Face.DEVOUT
+        var accent := UiStyle.COL_GOLD if is_devout else UiStyle.COL_CRIMSON
+        var ready := _player.skill_ready() and _player.state != Player.State.DEAD
+        var slot := Rect2(450.0, 243.0, 22.0, 22.0)
+        var slot_accent := accent if ready else Color(0.38, 0.34, 0.30, 0.88)
+        UiStyle.draw_compact_box(self, slot, slot_accent, 0.98, Color(0.06, 0.048, 0.042, 0.92))
+        var icon_name := "icon_skill_devout" if is_devout else "icon_skill_defiant"
+        var icon_mod := Color.WHITE if ready else Color(0.45, 0.42, 0.40, 0.82)
+        UiStyle.draw_icon(self, icon_name, slot.position + Vector2(4.0, 4.0), icon_mod)
+        if not ready and _player.state != Player.State.DEAD:
+            var cd := _player.skill_cooldown_left()
+            var ratio := clampf(cd / 4.0, 0.08, 1.0)
+            var mask_h := roundf((slot.size.y - 2.0) * ratio)
+            draw_rect(Rect2(slot.position.x + 1.0, slot.end.y - 1.0 - mask_h, slot.size.x - 2.0, mask_h), Color(0.02, 0.015, 0.015, 0.62))
+            UiStyle.draw_text_shadow(self, _font_bold, Vector2(slot.position.x, slot.position.y + 15.0), "%.1f" % cd, HORIZONTAL_ALIGNMENT_CENTER, slot.size.x, 9, UiStyle.COL_INK)
+        if _skill_ready_flash > 0.0:
+            draw_rect(slot.grow(1.0), Color(1.0, 0.94, 0.72, 0.80 * _skill_ready_flash), false, 1.0)
+            draw_rect(Rect2(slot.position.x + 1.0, slot.position.y + 1.0, slot.size.x - 2.0, slot.size.y - 2.0), Color(1.0, 0.96, 0.82, 0.35 * _skill_ready_flash))
+        # 左上角 [E] 按键小角标
+        var key_box := Rect2(slot.position.x - 2.0, slot.position.y - 3.0, 9.0, 9.0)
+        draw_rect(key_box, Color(0.07, 0.055, 0.046, 0.96))
+        draw_rect(key_box, slot_accent, false, 1.0)
+        draw_string(_font_bold, Vector2(key_box.position.x, key_box.position.y + 7.5), "E", HORIZONTAL_ALIGNMENT_CENTER, key_box.size.x, 8, UiStyle.COL_INK if ready else UiStyle.COL_INK_MUTED)

@@ -4,22 +4,13 @@ class_name HubOverlay
 ## 只读 hub 的状态；点击与按键由 hub.gd 的 _unhandled_input 处理。
 
 var hub: Hub
-var _font: SystemFont
-var _font_bold: SystemFont
+var _font: Font
+var _font_bold: Font
 
 
 func _ready() -> void:
-    _font = _make_font(false)
-    _font_bold = _make_font(true)
-
-
-func _make_font(bold: bool) -> SystemFont:
-    var f := SystemFont.new()
-    f.font_names = PackedStringArray([
-        "Microsoft YaHei", "SimHei", "Noto Sans SC", "Noto Sans CJK SC", "PingFang SC", "sans-serif",
-    ])
-    f.font_weight = 700 if bold else 400
-    return f
+    _font = UiStyle.font()
+    _font_bold = UiStyle.font_bold()
 
 
 func _process(_delta: float) -> void:
@@ -85,31 +76,24 @@ func _draw_prompt() -> void:
     var cx := clampf(float(st["x"]), box_w * 0.5 + 4.0, 480.0 - box_w * 0.5 - 4.0)
     var cy := float(st["bubble_y"]) + sin(hub._time * 4.0) * 1.2
     var rect := Rect2(roundf(cx - box_w * 0.5), roundf(cy - 9.0), box_w, 18.0)
-    draw_rect(Rect2(rect.position + Vector2(1.0, 2.0), rect.size), Color(0.0, 0.0, 0.0, 0.35))
-    draw_rect(rect, Color(0.075, 0.062, 0.052, 0.95))
-    draw_rect(rect, Color(0.91, 0.71, 0.29, 0.85), false, 1.0)
+    UiStyle.draw_compact_box(self, rect, UiStyle.COL_GOLD, 0.96, Color(0.070, 0.056, 0.048, 0.95))
     var tip_x := clampf(float(st["x"]), rect.position.x + 8.0, rect.end.x - 8.0)
     draw_colored_polygon(PackedVector2Array([
         Vector2(tip_x - 4.0, rect.end.y), Vector2(tip_x + 4.0, rect.end.y), Vector2(tip_x, rect.end.y + 4.0),
-    ]), Color(0.91, 0.71, 0.29, 0.85))
+    ]), Color(0.91, 0.71, 0.29, 0.88))
     _text(text, cx, rect.position.y + 12.5, 9, Color(0.98, 0.93, 0.82))
 
 
 # ---------------------------------------------------------------- 顶栏与底栏
 
 func _draw_top_bar() -> void:
-    draw_rect(Rect2(0.0, 0.0, 480.0, 21.0), Color(0.035, 0.028, 0.024, 0.86))
-    draw_rect(Rect2(0.0, 21.0, 480.0, 1.0), Color(0.48, 0.38, 0.26, 0.45))
-    var ix := 10.0
-    var iy := 15.0
-    draw_rect(Rect2(ix + 1.0, iy - 8.0, 1.5, 7.0), Color("c9a24a"))
-    draw_rect(Rect2(ix + 5.0, iy - 9.0, 1.5, 8.0), Color("e8b44a"))
-    draw_rect(Rect2(ix, iy - 1.0, 8.0, 2.0), Color("8a6a34"))
-    draw_rect(Rect2(ix + 2.0, iy + 1.0, 4.0, 3.0), Color("6b5a3c"))
+    draw_rect(Rect2(0.0, 0.0, 480.0, 21.0), Color(0.035, 0.028, 0.024, 0.88))
+    draw_rect(Rect2(0.0, 21.0, 480.0, 1.0), Color(0.56, 0.44, 0.30, 0.55))
+    UiStyle.draw_icon(self, "icon_incense", Vector2(9.0, 5.0))
     var meta := "焚值 × %d" % GameState.meta_offering
-    draw_string(_font, Vector2(24.0, 15.0), meta, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Color(0.96, 0.88, 0.68))
-    var mw := _font.get_string_size(meta, HORIZONTAL_ALIGNMENT_LEFT, -1, 9).x
-    draw_string(_font, Vector2(24.0 + mw + 9.0, 15.0), "坛位 %d" % GameState.altar_level, HORIZONTAL_ALIGNMENT_LEFT, -1, 8, Color(0.80, 0.73, 0.60))
+    UiStyle.draw_text_shadow(self, _font_bold, Vector2(23.0, 15.0), meta, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Color(0.96, 0.88, 0.68))
+    var mw := _font_bold.get_string_size(meta, HORIZONTAL_ALIGNMENT_LEFT, -1, 9).x
+    UiStyle.draw_text_shadow(self, _font, Vector2(23.0 + mw + 9.0, 15.0), "坛位 %d" % GameState.altar_level, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Color(0.80, 0.73, 0.60))
     _text("祭坛大厅", 240.0, 15.0, 9, Color(0.80, 0.74, 0.62, 0.92), 1, Color(0.03, 0.025, 0.02, 0.8))
     var bl := "恩典：未领"
     var bcol := Color(0.68, 0.63, 0.55, 0.9)
@@ -131,13 +115,10 @@ func _draw_bottom_bar() -> void:
 # ---------------------------------------------------------------- 面板
 
 func _draw_panel() -> void:
-    draw_rect(Rect2(0.0, 0.0, 480.0, 270.0), Color(0.0, 0.0, 0.0, 0.52))
+    draw_rect(Rect2(0.0, 0.0, 480.0, 270.0), Color(0.0, 0.0, 0.0, 0.56))
     var panel := Hub.PANEL_RECT
-    draw_rect(Rect2(panel.position + Vector2(2.0, 3.0), panel.size), Color(0.0, 0.0, 0.0, 0.45))
-    draw_rect(panel, Color(0.075, 0.062, 0.054, 0.97))
-    draw_rect(panel, Color("6b5a3c"), false, 1.0)
-    draw_rect(Rect2(panel.position + Vector2(3.0, 3.0), panel.size - Vector2(6.0, 6.0)), Color(0.42, 0.35, 0.25, 0.40), false, 1.0)
-    _text(hub.panel_title(), 240.0, 56.0, 14, Color("e8b44a"), 2, Color(0.03, 0.02, 0.02, 0.8))
+    UiStyle.draw_altar_panel(self, panel, UiStyle.COL_GOLD, 1.0, Color(0.068, 0.056, 0.048, 0.98))
+    _text(hub.panel_title(), 240.0, 56.0, 14, Color("e8b44a"), 2, Color(0.03, 0.02, 0.02, 0.85))
     var right := hub.panel_header_right()
     if right != "":
         draw_string(_font, Vector2(0.0, 55.0), right, HORIZONTAL_ALIGNMENT_RIGHT, 410.0, 8, Color(0.82, 0.74, 0.60))
@@ -245,10 +226,10 @@ func _draw_door_text() -> void:
 
 func _draw_notice() -> void:
     var a := 1.0
-    if hub._notice_timer > Hub.NOTICE_TIME - 0.35:
-        a = clampf((Hub.NOTICE_TIME - hub._notice_timer) / 0.35, 0.0, 1.0)
-    elif hub._notice_timer < 0.6:
-        a = clampf(hub._notice_timer / 0.6, 0.0, 1.0)
+    if hub._notice_timer > Hub.NOTICE_TIME - 0.2:
+        a = clampf((Hub.NOTICE_TIME - hub._notice_timer) / 0.2, 0.0, 1.0)
+    elif hub._notice_timer < 0.35:
+        a = clampf(hub._notice_timer / 0.35, 0.0, 1.0)
     var text := hub._notice_text
     var w := _font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, 9).x + 28.0
     var rect := Rect2(roundf(240.0 - w * 0.5), 28.0, roundf(w), 21.0)

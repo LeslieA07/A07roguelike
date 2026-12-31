@@ -1011,6 +1011,57 @@ func _restart() -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventMouseMotion and _ui != null:
+		var mpos := (event as InputEventMouseMotion).position
+		if phase == Phase.REWARD:
+			var idx := _ui.hit_reward_card(mpos)
+			if idx >= 0 and idx != _ui.selected:
+				_ui.selected = idx
+				Sfx.play("hit", -24.0, 1.5)
+		elif phase == Phase.EVENT:
+			var idx := _ui.hit_event_choice(mpos)
+			if idx >= 0 and idx != _ui.selected:
+				_ui.selected = idx
+				Sfx.play("hit", -24.0, 1.5)
+		elif phase == Phase.CURSE:
+			var idx := _ui.hit_curse_button(mpos)
+			if idx >= 0 and idx != _ui.selected:
+				_ui.selected = idx
+				Sfx.play("hit", -24.0, 1.5)
+		return
+	if event is InputEventMouseButton and _ui != null:
+		var mb := event as InputEventMouseButton
+		if not mb.pressed or mb.button_index != MOUSE_BUTTON_LEFT:
+			return
+		var mpos := mb.position
+		if phase == Phase.REWARD:
+			var act := _ui.hit_reward_action(mpos)
+			if act == "reroll":
+				reward_reroll()
+				get_viewport().set_input_as_handled()
+				return
+			elif act == "extra":
+				reward_buy_extra_pick()
+				get_viewport().set_input_as_handled()
+				return
+			var idx := _ui.hit_reward_card(mpos)
+			if idx >= 0:
+				ui_select(idx)
+				get_viewport().set_input_as_handled()
+				return
+		elif phase == Phase.EVENT:
+			var idx := _ui.hit_event_choice(mpos)
+			if idx >= 0:
+				ui_select(idx)
+				get_viewport().set_input_as_handled()
+				return
+		elif phase == Phase.CURSE:
+			var idx := _ui.hit_curse_button(mpos)
+			if idx >= 0:
+				ui_select(idx)
+				get_viewport().set_input_as_handled()
+				return
+		return
 	if not (event is InputEventKey):
 		return
 	var key_event := event as InputEventKey
