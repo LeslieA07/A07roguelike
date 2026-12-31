@@ -431,14 +431,22 @@ func _validate_world(world: Dictionary, seed_val: int) -> Dictionary:
 		if not _has_safe_drop_landing(p, solids, platforms):
 			errs.append("seed=%d: 薄平台 %s 下穿缺少安全承接面" % [seed_val, str(p)])
 
+	var ladder_span_violations := 0
+	var min_ladder_span := 9999.0
+	var max_ladder_span := 0.0
 	for l_v in ladders:
 		var l: Dictionary = l_v
 		var lx := float(l.get("x", 0.0))
 		var top_y := float(l.get("top_y", 0.0))
 		var bot_y := float(l.get("bottom_y", 0.0))
 		var span := bot_y - top_y
-		if span < 24.0 or span > ChapterGen.MAX_LADDER_REACH_RISE + ROOM_EPS:
-			errs.append("seed=%d: 梯子高度越界 %.1f" % [seed_val, span])
+		min_ladder_span = minf(min_ladder_span, span)
+		max_ladder_span = maxf(max_ladder_span, span)
+		if span <= ChapterGen.MAX_DOUBLE_JUMP_RISE or span > ChapterGen.MAX_LADDER_REACH_RISE:
+			ladder_span_violations += 1
+			errs.append("seed=%d: 梯子高度违规 %.1f（须严格满足 %.1f < span <= %.1f）" % [
+				seed_val, span, ChapterGen.MAX_DOUBLE_JUMP_RISE, ChapterGen.MAX_LADDER_REACH_RISE,
+			])
 		if _find_raw_supporting_rect(lx, top_y, [], platforms).size == Vector2.ZERO:
 			errs.append("seed=%d: 梯子 (x=%.1f, top=%.1f) 顶端未与上方薄平台齐平" % [seed_val, lx, top_y])
 		if _find_raw_supporting_rect(lx, bot_y, solids, platforms).size == Vector2.ZERO:
@@ -552,6 +560,9 @@ func _validate_world(world: Dictionary, seed_val: int) -> Dictionary:
 		"off_spine_shrines": off_spine_shrines,
 		"platforms": platforms.size(),
 		"ladders": ladders.size(),
+		"ladder_span_violations": ladder_span_violations,
+		"min_ladder_span": min_ladder_span,
+		"max_ladder_span": max_ladder_span,
 		"enemies": enemies.size(),
 	}
 
@@ -581,6 +592,9 @@ func _run() -> void:
 	var total_off_spine_shrines := 0
 	var total_platforms := 0
 	var total_ladders := 0
+	var total_ladder_violations := 0
+	var global_min_ladder_span := 9999.0
+	var global_max_ladder_span := 0.0
 
 	for s in SEED_COUNT:
 		var seed_val := 10000 + s * 7919
@@ -603,6 +617,9 @@ func _run() -> void:
 		total_off_spine_shrines += int(report["off_spine_shrines"])
 		total_platforms += int(report["platforms"])
 		total_ladders += int(report["ladders"])
+		total_ladder_violations += int(report["ladder_span_violations"])
+		global_min_ladder_span = minf(global_min_ladder_span, float(report["min_ladder_span"]))
+		global_max_ladder_span = maxf(global_max_ladder_span, float(report["max_ladder_span"]))
 		for err in report["errors"]:
 			if all_errors.size() < 25:
 				all_errors.append(str(err))
@@ -624,7 +641,17 @@ func _run() -> void:
 	_check(total_off_spine_shrines >= int(total_shrines * 0.95), "晦龛优先放置在主线之外的死胡同与高低层支路（%d/%d）" % [
 		total_off_spine_shrines, total_shrines,
 	])
-	_check(total_platforms >= SEED_COUNT * 18 and total_ladders >= SEED_COUNT * 12, "整图普遍具备丰富的多层薄平台与竖井梯道")
+	_check(
+		total_ladder_violations == 0
+		and total_ladders > 0
+		and global_min_ladder_span > ChapterGen.MAX_DOUBLE_JUMP_RISE
+		and global_max_ladder_span <= ChapterGen.MAX_LADDER_REACH_RISE,
+		"熟铁梯 84px 分层防回退：全部 %d 把梯子严格满足 %.0fpx < span <= %.0fpx（实测 [%.1f, %.1f]）" % [
+			total_ladders, ChapterGen.MAX_DOUBLE_JUMP_RISE, ChapterGen.MAX_LADDER_REACH_RISE,
+			global_min_ladder_span, global_max_ladder_span,
+		]
+	)
+	_check(total_platforms >= SEED_COUNT * 16 and total_ladders >= SEED_COUNT * 6, "整图保留丰富的二段跳单向薄平台与高差跨层熟铁梯")
 
 	print("")
 	if _failures.is_empty():

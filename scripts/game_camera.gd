@@ -30,6 +30,7 @@ var _shake_end_ms := 0
 var _shake_total_ms := 1
 var _shake_strength := 0.0
 var _shake_serial := 0
+var _shake_dir := Vector2.ZERO
 
 var _follow_enabled := false
 var _follow_target: Node2D
@@ -55,7 +56,7 @@ func _ready() -> void:
 	make_current()
 
 
-func shake(strength: float, duration: float) -> void:
+func shake(strength: float, duration: float, dir: Vector2 = Vector2.ZERO) -> void:
 	if strength <= 0.0 or duration <= 0.0:
 		return
 	var now := Time.get_ticks_msec()
@@ -67,10 +68,26 @@ func shake(strength: float, duration: float) -> void:
 		_shake_total_ms = total
 		_shake_end_ms = end_ms
 		_shake_serial += 1
+		_shake_dir = dir.normalized() if dir.length_squared() > 0.0001 else Vector2.ZERO
 
 
 func is_shaking() -> bool:
 	return Time.get_ticks_msec() < _shake_end_ms
+
+
+func last_shake_dir() -> Vector2:
+	return _shake_dir
+
+
+func shake_strength() -> float:
+	return _shake_strength if is_shaking() else 0.0
+
+
+func reset_shake() -> void:
+	_shake_end_ms = 0
+	_shake_strength = 0.0
+	_shake_dir = Vector2.ZERO
+	offset = Vector2.ZERO
 
 
 func follow_target(target: Node2D, room_width: float, room_height: float = 270.0) -> void:
@@ -243,9 +260,19 @@ func _process(delta: float) -> void:
 		motion_atten = 0.58
 	var serial := float(_shake_serial)
 	var side := 1.0 if _shake_serial % 2 == 0 else -1.0
-	var wave_x := (cos(elapsed * SHAKE_FREQ_X) * 0.76 + sin(elapsed * 21.0 + serial * 0.7) * 0.24) * side
-	var wave_y := cos(elapsed * SHAKE_FREQ_Y + serial * 0.55) * 0.66 + sin(elapsed * 25.0 + serial * 0.35) * 0.20
-	var offset_f := Vector2(wave_x, wave_y * 0.78) * _shake_strength * env * motion_atten
+	var offset_f := Vector2.ZERO
+	if _shake_dir.length_squared() > 0.0001:
+		# 方向性冲击震屏：首拍沿受击/挥砍/下砸方向瞬间推出，随后沿主轴阻尼回弹并带微幅正交余振
+		var rem_ratio := clampf(float(remaining) / float(maxi(1, _shake_total_ms)), 0.0, 1.0)
+		var kick := pow(rem_ratio, 2.2) * 0.52
+		var along := kick + cos(elapsed * 38.0) * 0.56 * env
+		var cross := sin(elapsed * 29.0 + serial * 0.6) * 0.24 * side * env
+		var perp := Vector2(-_shake_dir.y, _shake_dir.x)
+		offset_f = (_shake_dir * along + perp * cross) * _shake_strength * motion_atten
+	else:
+		var wave_x := (cos(elapsed * SHAKE_FREQ_X) * 0.76 + sin(elapsed * 21.0 + serial * 0.7) * 0.24) * side
+		var wave_y := cos(elapsed * SHAKE_FREQ_Y + serial * 0.55) * 0.66 + sin(elapsed * 25.0 + serial * 0.35) * 0.20
+		offset_f = Vector2(wave_x, wave_y * 0.78) * _shake_strength * env * motion_atten
 	offset = Vector2(roundf(offset_f.x), roundf(offset_f.y))
 
 

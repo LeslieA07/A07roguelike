@@ -247,7 +247,7 @@ func _test_chapter_flow() -> void:
 	_check(_near(map_w, 2880.0, 0.1) and _near(map_h, 960.0, 0.1), "大地图尺寸为 2880×960（6×4 宏观网格）")
 	_check(cells.size() >= 14 and cells.size() <= 18, "宏观网格生成 14~18 个连通房间格（实际 %d）" % cells.size())
 	_check(elite_count == 2 and normal_count >= 22 and normal_count <= 32 and melee_count >= 6 and ranged_count >= 4, "全图分布 2 名精英 + 22~32 只混合近远程普通怪（精英 %d，普通 %d）" % [elite_count, normal_count])
-	_check(chapter._platforms.size() >= 15 and chapter._ladders.size() >= 10, "实例化多层单向薄平台（%d）与竖井梯道（%d）" % [chapter._platforms.size(), chapter._ladders.size()])
+	_check(chapter._platforms.size() >= 15 and chapter._ladders.size() >= 6, "实例化多层单向薄平台（%d）与高差竖井/高阁梯道（%d）" % [chapter._platforms.size(), chapter._ladders.size()])
 	_check(chapter._shrines.size() >= 1 and chapter._shrines.size() <= 2, "生成 1~2 座诅咒遗物晦龛（实际 %d）" % chapter._shrines.size())
 	_check(_near(chapter.fall_limit_y(), map_h + 80.0, 0.1), "动态坠落判定高度适配 room_height + 80（%.0f）" % chapter.fall_limit_y())
 	_check(GameState.fire_enabled and GameState.spirit_media == 0 and GameState.run_items.is_empty(), "进章后开启火力并重置本局灵媒/道具")
@@ -355,17 +355,18 @@ func _test_chapter_flow() -> void:
 	var lx := float(test_ladder["x"])
 	var ltop := float(test_ladder["top_y"])
 	var lbot := float(test_ladder["bottom_y"])
+	var climb_max_frames := int(ceil((lbot - ltop) / Player.LADDER_CLIMB_SPEED * 60.0)) + 30
 	player.reset_for_room(Vector2(lx, lbot - 17.0), 0.0)
 	await _step_frames(4)
 	Input.action_press("move_up")
 	var reached_top := false
-	for i in 90:
+	for i in climb_max_frames:
 		await _step_frames(1)
 		if player.is_on_floor() and absf((player.position.y + 17.0) - ltop) <= 2.5:
 			reached_top = true
 			break
 	Input.action_release("move_up")
-	_check(reached_top, "竖井铁梯可顺畅从底端爬上顶端齐平薄平台（y=%.0f→%.0f）" % [lbot, ltop])
+	_check(reached_top, "竖井铁梯可顺畅从底端爬上顶端齐平薄平台（y=%.0f→%.0f，上限 %d 帧）" % [lbot, ltop, climb_max_frames])
 
 	# 从该薄平台按 ↓+跳 下穿回到底部承接面
 	Input.action_press("move_down")

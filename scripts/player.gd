@@ -47,6 +47,26 @@ const FAST_FALL_GRAVITY_MULT := 1.5
 const COYOTE_TICKS := 6
 ## 落地前提前按跳的缓冲帧数：8 帧 ≈ 0.133 秒。
 const JUMP_BUFFER_TICKS := 8
+## 普攻、冲刺、格挡/弹刀共用物理帧输入缓冲：7 帧 ≈ 0.117 秒（6~8 帧区间），消除切状态/收招吞键。
+const ACTION_BUFFER_TICKS := 7
+## 空中出刀微悬停（Air Stall）：每次滞空最多触发 2 次，防止无限滞空同时保证空中连砍不坠机。
+const MAX_AIR_STALLS := 2
+const AIR_STALL_TIME := 0.12
+const AIR_STALL_GRAVITY_MULT := 0.20
+const AIR_STALL_MAX_FALL := 36.0
+## 空中下砸（Ground Slam）：空中 S/↓ + 空格垂直高速下砸，穿透 layer 2 薄板、止于 layer 1 实心地面并激发冲击波。
+const GROUND_SLAM_SPEED := 680.0
+const GROUND_SLAM_RADIUS := 56.0
+const GROUND_SLAM_DAMAGE := 10.0
+const GROUND_SLAM_STAGGER := 0.38
+const GROUND_SLAM_KNOCKBACK := 135.0
+const GROUND_SLAM_RECOVERY := 0.10
+const GROUND_SLAM_FX_TIME := 0.26
+## 实心台沿自动扒边翻越（Ledge Mantle）：仅针对 layer 1 实心台沿，差 1.5~14px 且上方净空充足时平滑翻越。
+const LEDGE_MANTLE_MIN_HEIGHT := 1.5
+const LEDGE_MANTLE_MAX_HEIGHT := 14.0
+const LEDGE_MANTLE_TIME := 0.07
+const IMPACT_PARTICLE_MAX := 36
 const CORNER_CORRECTION_PX := 4
 const CORNER_CEILING_NORMAL_Y := 0.7
 ## 让路后留一丝净空：贴边也算接触，纯整数位移会让角色仍卡在砖角侧面。
@@ -61,6 +81,12 @@ const DEVOUT_SPEED := 120.0
 const DEFIANT_SPEED := 150.0
 const DASH_SPEED := 330.0
 const DASH_TIME := 0.14
+## Shift 冲刺无敌帧：覆盖整段冲刺并在收尾多留约 3~4 帧（60Hz）容错，避免落点瞬间被擦伤。
+const DASH_IFRAME_EXTRA := 0.06
+const DASH_IFRAME_TIME := DASH_TIME + DASH_IFRAME_EXTRA
+const DASH_GHOST_INTERVAL := 0.032
+const DASH_GHOST_LIFE := 0.16
+const DASH_GHOST_MAX := 6
 const DASH_COOLDOWN := 0.55
 const SWITCH_COOLDOWN := 0.8
 const OBSESSION_TICK := 2.5
@@ -179,6 +205,11 @@ var _skill_cd := 0.0
 var _dash_cd := 0.0
 var _dash_charges := 1
 var _dash_max_charges := 1
+var _dash_invuln := 0.0
+var _dash_dodge_triggered := false
+var _dash_dodge_flash_t := 0.0
+var _dash_ghost_cd := 0.0
+var _dash_ghosts: Array[Dictionary] = []
 var _switch_cd := 0.0
 var _invuln := 0.0
 var _block_parry_timer := 0.0
@@ -203,10 +234,26 @@ var _anim_t := 0.0
 ## 跳跃手感状态：_physics_tick 单调递增，其余窗口用整数 tick 记录，避免浮点计时误差。
 var _physics_tick := 0
 var _jump_pressed_tick := _NO_TICK
+var _jump_pressed_airborne := false
+var _attack_pressed_tick := _NO_TICK
+var _dash_pressed_tick := _NO_TICK
+var _guard_pressed_tick := _NO_TICK
 var _coyote_until_tick := _NO_TICK
 var _jump_arc_active := false
 var _jump_cut_armed := false
 var _air_jumps_left: int = MAX_AIR_JUMPS
+var _air_stalls_left: int = MAX_AIR_STALLS
+var _air_stall_t := 0.0
+var _ground_slamming := false
+var _slam_fx_t := 0.0
+var _slam_fx_pos := Vector2.ZERO
+var _mantling := false
+var _mantle_elapsed := 0.0
+var _mantle_from := Vector2.ZERO
+var _mantle_to := Vector2.ZERO
+var _mantle_dir := 1
+var _mantle_count := 0
+var _impact_particles: Array[Dictionary] = []
 var _drop_through_timer := 0.0
 var _ladder_regrab_cd := 0.0
 var _ladder_area: Area2D = null
@@ -278,6 +325,56 @@ func air_jumps_left() -> int:
     return _air_jumps_left
 
 
+func air_stalls_left() -> int:
+    return _air_stalls_left
+
+
+func is_air_stalling() -> bool:
+    return _air_stall_t > 0.0
+
+
+func is_ground_slamming() -> bool:
+    return _ground_slamming
+
+
+func ground_slam_fx_active() -> bool:
+    return _slam_fx_t > 0.0
+
+
+func is_mantling() -> bool:
+    return _mantling
+
+
+func ledge_mantle_count() -> int:
+    return _mantle_count
+
+
+func impact_particle_count() -> int:
+    return _impact_particles.size()
+
+
+func is_in_attack_recovery() -> bool:
+    if state != State.ATTACK or _ground_slamming:
+        return false
+    if _heavy_whiff_penalty > 0.0:
+        return false
+    match _attack_kind:
+        "axe_light", "axe":
+            return _axe_pending <= 0.0
+        "blade":
+            return _active_t <= 0.0
+        "dual_heavy":
+            return _active_t <= 0.0 and _lunge_left <= 0.0
+        "beam":
+            return _beam_pending <= 0.0
+        "spin":
+            return _active_t <= 0.0
+        "ground_slam_land":
+            return true
+        _:
+            return false
+
+
 func is_climbing() -> bool:
     return state == State.CLIMB
 
@@ -288,6 +385,24 @@ func is_dropping_through() -> bool:
 
 func double_jump_fx_active() -> bool:
     return _double_jump_fx_t > 0.0
+
+
+func is_dash_invulnerable() -> bool:
+    return state != State.DEAD and (state == State.DASH or _dash_invuln > 0.0)
+
+
+func dash_invuln_remaining() -> float:
+    if state == State.DEAD:
+        return 0.0
+    return maxf(_dash_invuln, _state_timer if state == State.DASH else 0.0)
+
+
+func is_invulnerable() -> bool:
+    return state != State.DEAD and (_invuln > 0.0 or _dash_invuln > 0.0 or state == State.DASH)
+
+
+func dash_ghost_count() -> int:
+    return _dash_ghosts.size()
 
 
 func current_anim_clip() -> StringName:
@@ -405,10 +520,21 @@ func reset_for_room(pos: Vector2, invuln_time: float = 0.8) -> void:
     _xiangwu_pending = false
     _xueyong_pending = false
     _jump_pressed_tick = _NO_TICK
+    _jump_pressed_airborne = false
+    _attack_pressed_tick = _NO_TICK
+    _dash_pressed_tick = _NO_TICK
+    _guard_pressed_tick = _NO_TICK
     _coyote_until_tick = _NO_TICK
     _jump_arc_active = false
     _jump_cut_armed = false
     _air_jumps_left = MAX_AIR_JUMPS
+    _air_stalls_left = MAX_AIR_STALLS
+    _air_stall_t = 0.0
+    _ground_slamming = false
+    _slam_fx_t = 0.0
+    _mantling = false
+    _mantle_elapsed = 0.0
+    _impact_particles.clear()
     _drop_through_timer = 0.0
     _ladder_regrab_cd = 0.0
     _ladder_area = null
@@ -417,21 +543,40 @@ func reset_for_room(pos: Vector2, invuln_time: float = 0.8) -> void:
     _respawn_blink_until_tick = _NO_TICK
     _respawn_recovery_lock = 0.0
     _respawn_wait_for_move_release = false
+    _dash_invuln = 0.0
+    _dash_dodge_triggered = false
+    _dash_dodge_flash_t = 0.0
+    _dash_ghost_cd = 0.0
+    _dash_ghosts.clear()
     _invuln = invuln_time
     _hero_anim.reset(face == Face.DEVOUT)
 
 
 func _record_ground_contact() -> void:
-    ## 每次落地/站立后刷新土狼窗口与二段跳次数：接下来 6 个离地物理帧内仍可地面起跳。
+    ## 每次落地/站立后刷新土狼窗口、二段跳次数与空中挥刀悬停次数：接下来 6 个离地物理帧内仍可地面起跳。
     if is_on_floor() and velocity.y >= -0.01:
         _jump_arc_active = false
         _jump_cut_armed = false
         _air_jumps_left = MAX_AIR_JUMPS
+        _air_stalls_left = MAX_AIR_STALLS
+        _air_stall_t = 0.0
         _coyote_until_tick = _physics_tick + COYOTE_TICKS
 
 
 func _has_buffered_jump() -> bool:
     return _jump_pressed_tick != _NO_TICK and _physics_tick - _jump_pressed_tick <= JUMP_BUFFER_TICKS
+
+
+func _has_buffered_dash() -> bool:
+    return _dash_pressed_tick != _NO_TICK and _physics_tick - _dash_pressed_tick <= ACTION_BUFFER_TICKS
+
+
+func _has_buffered_guard() -> bool:
+    return _guard_pressed_tick != _NO_TICK and _physics_tick - _guard_pressed_tick <= ACTION_BUFFER_TICKS
+
+
+func _has_buffered_attack() -> bool:
+    return _attack_pressed_tick != _NO_TICK and _physics_tick - _attack_pressed_tick <= ACTION_BUFFER_TICKS
 
 
 func _can_start_jump() -> bool:
@@ -449,7 +594,9 @@ func _start_jump() -> void:
     velocity.y = JUMP_VELOCITY if held else JUMP_CUT_VELOCITY
     _jump_arc_active = true
     _jump_cut_armed = held
+    _air_stall_t = 0.0
     _jump_pressed_tick = _NO_TICK
+    _jump_pressed_airborne = false
     _coyote_until_tick = _NO_TICK
 
 
@@ -460,7 +607,9 @@ func _start_double_jump() -> void:
     velocity.y = DOUBLE_JUMP_VELOCITY if held else maxf(DOUBLE_JUMP_VELOCITY, JUMP_CUT_VELOCITY)
     _jump_arc_active = true
     _jump_cut_armed = held
+    _air_stall_t = 0.0
     _jump_pressed_tick = _NO_TICK
+    _jump_pressed_airborne = false
     _coyote_until_tick = _NO_TICK
     _double_jump_fx_pos = global_position + Vector2(0.0, PLAYER_HALF_HEIGHT)
     _double_jump_fx_t = DOUBLE_JUMP_FX_TIME
@@ -472,10 +621,111 @@ func _start_drop_through() -> void:
     _drop_through_timer = DROP_THROUGH_TIME
     set_collision_mask_value(LAYER_ONEWAY_BIT, false)
     _jump_pressed_tick = _NO_TICK
+    _jump_pressed_airborne = false
     _coyote_until_tick = _NO_TICK
     _jump_arc_active = false
     _jump_cut_armed = false
     velocity.y = maxf(velocity.y, 48.0)
+
+
+func _try_consume_jump_input() -> bool:
+    if not _has_buffered_jump():
+        return false
+    if Input.is_action_pressed("move_down"):
+        if is_on_floor() and _is_standing_on_oneway():
+            _start_drop_through()
+            return true
+        elif not is_on_floor() and _jump_pressed_airborne:
+            _start_ground_slam()
+            return true
+    if _can_start_jump():
+        _start_jump()
+        return true
+    if _can_double_jump():
+        _start_double_jump()
+        return true
+    return false
+
+
+func _try_trigger_air_stall() -> void:
+    ## 空中出刀微悬停：清零当前下坠初速并短暂压低重力，每次滞空限触发 MAX_AIR_STALLS 次。
+    if is_on_floor() or _air_stalls_left <= 0:
+        return
+    _air_stalls_left -= 1
+    _air_stall_t = AIR_STALL_TIME
+    if velocity.y > 0.0:
+        velocity.y = 0.0
+    elif velocity.y < -120.0:
+        velocity.y *= 0.45
+
+
+func _start_ground_slam() -> void:
+    ## 空中下砸：穿透 layer 2 薄板垂直高速坠落，直至命中 layer 1 实心地面爆发冲击波。
+    _cancel_charge()
+    _hold_armed = false
+    _cancel_jump_state()
+    _jump_pressed_tick = _NO_TICK
+    _jump_pressed_airborne = false
+    _air_stall_t = 0.0
+    _mantling = false
+    _ground_slamming = true
+    _attack_kind = "ground_slam"
+    _state_timer = 2.0
+    _active_t = 0.0
+    _axe_pending = -1.0
+    _beam_pending = -1.0
+    _lunge_left = 0.0
+    _recoil_t = 0.0
+    state = State.ATTACK
+    set_collision_mask_value(LAYER_ONEWAY_BIT, false)
+    velocity = Vector2(0.0, GROUND_SLAM_SPEED)
+    Sfx.play("dash", -11.0, 0.72)
+
+
+func _complete_ground_slam() -> void:
+    _ground_slamming = false
+    if _drop_through_timer <= 0.0 and state != State.CLIMB:
+        set_collision_mask_value(LAYER_ONEWAY_BIT, true)
+    velocity = Vector2.ZERO
+    _attack_kind = "ground_slam_land"
+    _state_timer = GROUND_SLAM_RECOVERY
+    var impact_pos := global_position + Vector2(0.0, PLAYER_HALF_HEIGHT)
+    _slam_fx_pos = impact_pos
+    _slam_fx_t = GROUND_SLAM_FX_TIME
+    _spawn_slam_dust(impact_pos)
+    var hits := 0
+    var kills := 0
+    var dmg := _scaled_damage(GROUND_SLAM_DAMAGE)
+    for node in get_tree().get_nodes_in_group("enemies"):
+        if not is_instance_valid(node):
+            continue
+        var enemy := node as Node2D
+        if enemy == null or (node.has_method("is_dead") and node.is_dead()):
+            continue
+        var enemy_pos := enemy.global_position
+        var diff := enemy_pos - global_position
+        if absf(diff.x) > GROUND_SLAM_RADIUS or absf(diff.y) > 34.0:
+            continue
+        var push_dir := 1 if diff.x > 0.0 else (-1 if diff.x < 0.0 else facing)
+        if node.has_method("take_damage"):
+            node.take_damage(dmg, push_dir, GROUND_SLAM_KNOCKBACK, face)
+            hits += 1
+        var killed: bool = not is_instance_valid(node) or (node.has_method("is_dead") and bool(node.is_dead()))
+        if killed:
+            kills += 1
+        elif node.has_method("stagger"):
+            node.stagger(GROUND_SLAM_STAGGER)
+        _spawn_impact_particles(enemy_pos, Vector2(float(push_dir), -0.45), 9 if killed else 5, Color(1.0, 0.86, 0.54))
+    Sfx.play("slam", -5.0, 1.04)
+    if kills > 0:
+        _hit_feedback(0.078, 5.6, Vector2(0.0, 1.0), 0.20)
+        Juice.ui_shake(3.8, 0.20)
+    elif hits > 0:
+        _hit_feedback(Juice.HITSTOP_MEDIUM, 4.8, Vector2(0.0, 1.0), 0.18)
+        Juice.ui_shake(3.2, 0.18)
+    else:
+        Juice.directional_shake(Vector2(0.0, 1.0), 3.8, 0.15)
+        Juice.ui_shake(2.2, 0.14)
 
 
 func _is_standing_on_oneway() -> bool:
@@ -564,6 +814,10 @@ func _enter_ladder(area: Area2D, bounds: Dictionary, from_top: bool) -> void:
     _ladder_top = float(bounds["top"])
     _ladder_bottom = float(bounds["bottom"])
     _air_jumps_left = MAX_AIR_JUMPS
+    _air_stalls_left = MAX_AIR_STALLS
+    _air_stall_t = 0.0
+    _ground_slamming = false
+    _mantling = false
     state = State.CLIMB
     velocity = Vector2.ZERO
     global_position.x = _ladder_x
@@ -628,7 +882,7 @@ func _process_climb(delta: float) -> bool:
         else:
             _start_drop_through()
         return false
-    if Input.is_action_just_pressed("dash") and _dash_charges > 0:
+    if _has_buffered_dash() and _dash_charges > 0:
         _exit_ladder(true)
         _start_dash()
         return false
@@ -640,19 +894,20 @@ func _process_climb(delta: float) -> bool:
         _exit_ladder(true)
         _start_skill()
         return false
-    if Input.is_action_just_pressed("guard"):
+    if _has_buffered_guard():
         _exit_ladder(true)
         if face == Face.DEVOUT:
             _start_block()
         else:
             _start_parry()
         return false
-    if Input.is_action_just_pressed("attack") and _attack_cd <= 0.0:
+    if _has_buffered_attack() and _attack_cd <= 0.0:
         _exit_ladder(true)
         _start_light()
-        _hold_armed = true
-        _hold_time = 0.0
-        _hold_consumed = false
+        if Input.is_action_pressed("attack"):
+            _hold_armed = true
+            _hold_time = 0.0
+            _hold_consumed = false
         return false
     if Input.is_action_just_pressed("interact"):
         _exit_ladder(true)
@@ -704,7 +959,7 @@ func _cancel_jump_state() -> void:
 
 
 func _apply_air_gravity(delta: float) -> void:
-    ## 上升重力较小、下落重力较大；主动跳的顶点附近重力减半形成悬停。
+    ## 上升重力较小、下落重力较大；主动跳的顶点附近重力减半形成悬停；空中挥刀微悬停期间短暂压低重力。
     if is_on_floor():
         return
     # 松手先切断上升，再计算这一帧重力；已松手的短跳不再进入顶点悬停，避免变成漂浮跳。
@@ -715,14 +970,161 @@ func _apply_air_gravity(delta: float) -> void:
     var down_held := Input.is_action_pressed("move_down")
     var gravity := GRAVITY if velocity.y < 0.0 else FALL_GRAVITY
     var max_fall := MAX_FALL_SPEED
-    # 只有仍然按住跳键的自然上升弧才在顶点减半重力；主动取消的上升弧不享受悬停。
-    if _jump_arc_active and _jump_cut_armed and not down_held and absf(velocity.y) < APEX_HANG_SPEED:
-        gravity *= APEX_HANG_GRAVITY_MULT
-    if down_held:
-        max_fall = FAST_FALL_MAX_SPEED
-        if velocity.y >= 0.0:
-            gravity = FALL_GRAVITY * FAST_FALL_GRAVITY_MULT
+    if _air_stall_t > 0.0:
+        _air_stall_t = maxf(_air_stall_t - delta, 0.0)
+        gravity *= AIR_STALL_GRAVITY_MULT
+        max_fall = minf(max_fall, AIR_STALL_MAX_FALL)
+    else:
+        # 只有仍然按住跳键的自然上升弧才在顶点减半重力；主动取消的上升弧不享受悬停。
+        if _jump_arc_active and _jump_cut_armed and not down_held and absf(velocity.y) < APEX_HANG_SPEED:
+            gravity *= APEX_HANG_GRAVITY_MULT
+        if down_held:
+            max_fall = FAST_FALL_MAX_SPEED
+            if velocity.y >= 0.0:
+                gravity = FALL_GRAVITY * FAST_FALL_GRAVITY_MULT
     velocity.y = minf(velocity.y + gravity * delta, max_fall)
+
+
+func _try_ledge_mantle() -> bool:
+    ## 实心台沿自动扒边翻越：仅检测 layer 1 实心平台侧沿，脚部差台面 1.5~14px 且上方净空充足时自动平滑翻越。
+    if state != State.NORMAL or _mantling or _ground_slamming or is_on_floor() or _drop_through_timer > 0.0:
+        return false
+    if _respawn_recovery_lock > 0.0 or _respawn_wait_for_move_release or not is_inside_tree():
+        return false
+    if velocity.y < -180.0:
+        return false
+    if Input.is_action_pressed("move_up") and _find_overlapping_ladder(0.0) != null:
+        return false
+    var dir := Input.get_axis("move_left", "move_right")
+    if absf(dir) <= 0.1:
+        return false
+    var move_side := int(signf(dir))
+    var world := get_world_2d()
+    if world == null:
+        return false
+    var space := world.direct_space_state
+    var solid_mask := 1 << (LAYER_SOLID_BIT - 1)
+    var feet_y := global_position.y + PLAYER_HALF_HEIGHT
+
+    # 1. 在角色小腿/脚部前方 5px 内探测 layer 1 实心侧壁（严格排除 layer 2 单向薄板）
+    var wall_hit: Dictionary = {}
+    for sample_dy: float in [1.5, 7.0, 13.0]:
+        var ray := PhysicsRayQueryParameters2D.create(
+            Vector2(global_position.x, feet_y - sample_dy),
+            Vector2(global_position.x + float(move_side) * (PLAYER_HALF_WIDTH + 5.0), feet_y - sample_dy),
+            solid_mask,
+            [get_rid()]
+        )
+        var hit := space.intersect_ray(ray)
+        if not hit.is_empty() and (hit["normal"] as Vector2).x * float(move_side) < -0.7:
+            wall_hit = hit
+            break
+    if wall_hit.is_empty():
+        return false
+    var wall_x := float((wall_hit["position"] as Vector2).x)
+
+    # 2. 在台沿内侧 4px 向下射线测量台面顶高；hit_from_inside=true 可直接排除高于 14px 的高墙
+    var probe_x := wall_x + float(move_side) * 4.0
+    var top_ray := PhysicsRayQueryParameters2D.create(
+        Vector2(probe_x, feet_y - LEDGE_MANTLE_MAX_HEIGHT - 3.0),
+        Vector2(probe_x, feet_y + 1.0),
+        solid_mask,
+        [get_rid()]
+    )
+    top_ray.hit_from_inside = true
+    var top_hit := space.intersect_ray(top_ray)
+    if top_hit.is_empty() or (top_hit["normal"] as Vector2).y > -0.7:
+        return false
+    var ledge_top_y := float((top_hit["position"] as Vector2).y)
+    var step_up := feet_y - ledge_top_y
+    if step_up < LEDGE_MANTLE_MIN_HEIGHT or step_up > LEDGE_MANTLE_MAX_HEIGHT:
+        return false
+
+    # 3. 确认落脚点实心支撑宽度充足，且上升路径与台面站立空间具备完整 14×34 净空（不穿墙/不钻矮顶）
+    var target_x := wall_x + float(move_side) * (PLAYER_HALF_WIDTH + 1.5)
+    var target_y := ledge_top_y - PLAYER_HALF_HEIGHT
+    var support_ray := PhysicsRayQueryParameters2D.create(
+        Vector2(target_x + float(move_side) * 3.0, ledge_top_y - 2.0),
+        Vector2(target_x + float(move_side) * 3.0, ledge_top_y + 3.0),
+        solid_mask,
+        [get_rid()]
+    )
+    support_ray.hit_from_inside = true
+    var support_hit := space.intersect_ray(support_ray)
+    if support_hit.is_empty() or absf(float((support_hit["position"] as Vector2).y) - ledge_top_y) > 1.5:
+        return false
+
+    var clearance_box := RectangleShape2D.new()
+    clearance_box.size = Vector2(PLAYER_HALF_WIDTH * 2.0 - 0.6, PLAYER_HALF_HEIGHT * 2.0 - 1.0)
+    var check_xs: Array[float] = [global_position.x, (global_position.x + target_x) * 0.5, target_x]
+    for cx in check_xs:
+        var sq := PhysicsShapeQueryParameters2D.new()
+        sq.shape = clearance_box
+        sq.transform = Transform2D(0.0, Vector2(cx, target_y - 0.2))
+        sq.collision_mask = solid_mask
+        sq.collide_with_bodies = true
+        sq.collide_with_areas = false
+        sq.exclude = [get_rid()]
+        if not space.intersect_shape(sq, 1).is_empty():
+            return false
+
+    _mantling = true
+    _mantle_elapsed = 0.0
+    _mantle_from = global_position
+    _mantle_to = Vector2(target_x, target_y)
+    _mantle_dir = move_side
+    _mantle_count += 1
+    facing = move_side
+    velocity = Vector2.ZERO
+    _cancel_jump_state()
+    _air_jumps_left = MAX_AIR_JUMPS
+    _air_stalls_left = MAX_AIR_STALLS
+    _air_stall_t = 0.0
+    return true
+
+
+func _step_ledge_mantle(delta: float) -> void:
+    if _has_buffered_dash() and _dash_charges > 0:
+        _mantling = false
+        _start_dash()
+        _step_dash(delta)
+        return
+    if _has_buffered_jump():
+        _mantling = false
+        _start_jump()
+        move_and_slide()
+        _update_hero_anim(delta)
+        queue_redraw()
+        return
+    var dt := maxf(delta, 0.0001)
+    _mantle_elapsed = minf(_mantle_elapsed + delta, LEDGE_MANTLE_TIME)
+    var t := clampf(_mantle_elapsed / maxf(LEDGE_MANTLE_TIME, 0.001), 0.0, 1.0)
+    # 全程通过 velocity + move_and_slide 驱动物理体：前半程先垂直提身越过台沿顶面，后半程滑入台面并贴地落稳
+    if t < 0.999:
+        var desired := _mantle_from
+        if t < 0.52:
+            var lift_t := clampf(t / 0.52, 0.0, 1.0)
+            desired = Vector2(_mantle_from.x, lerpf(_mantle_from.y, _mantle_to.y - 1.5, lift_t))
+        else:
+            var slide_t := clampf((t - 0.52) / 0.48, 0.0, 1.0)
+            desired = Vector2(lerpf(_mantle_from.x, _mantle_to.x, slide_t), _mantle_to.y - 1.2)
+        velocity = (desired - global_position) / dt
+        move_and_slide()
+    else:
+        var settle_x_vel := (_mantle_to.x - global_position.x) / dt
+        velocity = Vector2(settle_x_vel, maxf((_mantle_to.y + 2.0 - global_position.y) / dt, 120.0))
+        move_and_slide()
+        _mantling = false
+        var dir := Input.get_axis("move_left", "move_right")
+        var run_spd := (DEVOUT_SPEED if face == Face.DEVOUT else DEFIANT_SPEED) * GameState.move_speed_mult()
+        velocity.x = dir * run_spd if absf(dir) > 0.01 else 0.0
+        if is_on_floor():
+            velocity.y = 0.0
+        _record_ground_contact()
+    _age_trail(delta)
+    _jitter = Vector2.ZERO
+    _update_hero_anim(delta)
+    queue_redraw()
 
 
 func _try_corner_correct(delta: float) -> void:
@@ -794,6 +1196,9 @@ func _physics_process(delta: float) -> void:
         _dash_cd = 0.0
     _switch_cd = maxf(_switch_cd - delta, 0.0)
     _invuln = maxf(_invuln - delta, 0.0)
+    _dash_invuln = maxf(_dash_invuln - delta, 0.0)
+    _dash_dodge_flash_t = maxf(_dash_dodge_flash_t - delta, 0.0)
+    _age_dash_ghosts(delta)
     _flash = maxf(_flash - delta, 0.0)
     _swing_t = maxf(_swing_t - delta, 0.0)
     _burst_t = maxf(_burst_t - delta, 0.0)
@@ -810,9 +1215,11 @@ func _physics_process(delta: float) -> void:
     _daichang_cd = maxf(_daichang_cd - delta, 0.0)
     _ladder_regrab_cd = maxf(_ladder_regrab_cd - delta, 0.0)
     _double_jump_fx_t = maxf(_double_jump_fx_t - delta, 0.0)
+    _slam_fx_t = maxf(_slam_fx_t - delta, 0.0)
+    _age_impact_particles(delta)
     if _drop_through_timer > 0.0:
         _drop_through_timer = maxf(_drop_through_timer - delta, 0.0)
-        if _drop_through_timer <= 0.0 and state != State.CLIMB:
+        if _drop_through_timer <= 0.0 and state != State.CLIMB and not _ground_slamming:
             set_collision_mask_value(LAYER_ONEWAY_BIT, true)
     _respawn_recovery_lock = maxf(_respawn_recovery_lock - delta, 0.0)
     if _respawn_wait_for_move_release and absf(Input.get_axis("move_left", "move_right")) <= 0.01:
@@ -831,35 +1238,30 @@ func _physics_process(delta: float) -> void:
 
     if Input.is_action_just_pressed("jump"):
         _jump_pressed_tick = _physics_tick
+        _jump_pressed_airborne = not is_on_floor() and state != State.CLIMB
+    if Input.is_action_just_pressed("dash"):
+        _dash_pressed_tick = _physics_tick
+    if Input.is_action_just_pressed("guard"):
+        _guard_pressed_tick = _physics_tick
+    if Input.is_action_just_pressed("attack"):
+        _attack_pressed_tick = _physics_tick
     _tick_obsession(delta)
     _update_hold(delta)
+
+    if _mantling:
+        _step_ledge_mantle(delta)
+        return
 
     if state == State.CLIMB:
         if _process_climb(delta):
             return
         # 若脱离梯子后立刻进了冲刺（如攀爬中按 Shift），本帧走冲刺步进。
         if state == State.DASH:
-            velocity = Vector2(facing * DASH_SPEED, 0.0)
-            _state_timer -= delta
-            if _state_timer <= 0.0:
-                state = State.NORMAL
-            move_and_slide()
-            _record_ground_contact()
-            _age_trail(delta)
-            _update_hero_anim(delta)
-            queue_redraw()
+            _step_dash(delta)
             return
 
     if state == State.DASH:
-        velocity = Vector2(facing * DASH_SPEED, 0.0)
-        _state_timer -= delta
-        if _state_timer <= 0.0:
-            state = State.NORMAL
-        move_and_slide()
-        _record_ground_contact()
-        _age_trail(delta)
-        _update_hero_anim(delta)
-        queue_redraw()
+        _step_dash(delta)
         return
 
     var dir := Input.get_axis("move_left", "move_right")
@@ -870,7 +1272,16 @@ func _physics_process(delta: float) -> void:
             if _state_timer <= 0.0:
                 state = State.NORMAL
         State.ATTACK:
-            _process_attack(delta)
+            if _ground_slamming:
+                set_collision_mask_value(LAYER_ONEWAY_BIT, false)
+                velocity = Vector2(0.0, GROUND_SLAM_SPEED)
+            else:
+                _process_attack(delta)
+                if state == State.ATTACK and is_in_attack_recovery():
+                    if _try_cancel_attack_recovery():
+                        if state == State.DASH:
+                            _step_dash(delta)
+                            return
         State.BLOCK:
             _block_parry_timer = maxf(_block_parry_timer - delta, 0.0)
             if dir != 0.0:
@@ -903,19 +1314,17 @@ func _physics_process(delta: float) -> void:
                     velocity.x = dir * speed
                 else:
                     velocity.x = move_toward(velocity.x, 0.0, 1600.0 * delta)
-            if _has_buffered_jump():
-                if Input.is_action_pressed("move_down") and is_on_floor() and _is_standing_on_oneway():
-                    _start_drop_through()
-                elif _can_start_jump():
-                    _start_jump()
-                elif _can_double_jump():
-                    _start_double_jump()
+            _try_consume_jump_input()
 
-    if not is_on_floor():
+    if not is_on_floor() and not _ground_slamming:
         _apply_air_gravity(delta)
 
     if state == State.NORMAL:
+        _try_consume_jump_input()
         _handle_actions()
+        if state == State.DASH:
+            _step_dash(delta)
+            return
         if state == State.NORMAL and _charging:
             _tick_charge(delta)
             if not Input.is_action_pressed("attack"):
@@ -923,14 +1332,18 @@ func _physics_process(delta: float) -> void:
         elif state == State.NORMAL and _hold_armed and not _hold_consumed and _hold_time >= HEAVY_HOLD_TIME and _heavy_cd <= 0.0:
             _begin_charge()
 
-    if velocity.y < 0.0:
+    if velocity.y < 0.0 and not _ground_slamming:
         _try_corner_correct(delta)
     move_and_slide()
+    if _ground_slamming and is_on_floor():
+        _complete_ground_slam()
     if is_on_ceiling():
         # 真正顶到砖底后取消上升弧，避免贴着天花板下落时还被当成顶点而缓慢漂浮。
         _jump_arc_active = false
         _jump_cut_armed = false
     _record_ground_contact()
+    if state == State.NORMAL and not is_on_floor():
+        _try_ledge_mantle()
     _update_trail(delta)
     _jitter = charge_jitter()
     _update_hero_anim(delta)
@@ -961,7 +1374,7 @@ func _update_hero_anim(delta: float) -> void:
 
 
 func _handle_actions() -> void:
-    if Input.is_action_just_pressed("dash") and _dash_charges > 0:
+    if _has_buffered_dash() and _dash_charges > 0:
         _start_dash()
         return
     if Input.is_action_just_pressed("switch_face") and _switch_cd <= 0.0:
@@ -971,18 +1384,65 @@ func _handle_actions() -> void:
     if Input.is_action_just_pressed("skill") and _skill_cd <= 0.0:
         _start_skill()
         return
-    if Input.is_action_just_pressed("guard"):
+    if _has_buffered_guard():
         _hold_armed = false
         if face == Face.DEVOUT:
             _start_block()
         else:
             _start_parry()
         return
-    if Input.is_action_just_pressed("attack") and _attack_cd <= 0.0:
+    if _has_buffered_attack() and _attack_cd <= 0.0:
         _start_light()
-        _hold_armed = true
-        _hold_time = 0.0
-        _hold_consumed = false
+        if Input.is_action_pressed("attack"):
+            _hold_armed = true
+            _hold_time = 0.0
+            _hold_consumed = false
+
+
+func _abort_attack_recovery() -> void:
+    _ground_slamming = false
+    if _drop_through_timer <= 0.0 and state != State.CLIMB:
+        set_collision_mask_value(LAYER_ONEWAY_BIT, true)
+    _attack_kind = ""
+    _state_timer = 0.0
+    _active_t = 0.0
+    _axe_pending = -1.0
+    _beam_pending = -1.0
+    _lunge_left = 0.0
+    _recoil_t = 0.0
+    _spin_t = 0.0
+    _swing_t = 0.0
+    _attack_empowered = false
+    _empowered_shake_done = false
+    _air_stall_t = 0.0
+
+
+func _try_cancel_attack_recovery() -> bool:
+    ## 后摇取消优先级：冲刺（Dash） > 格挡/弹刀（Block/Parry）；保留有效伤害判定帧、拼刀与重击空挥惩罚。
+    if _has_buffered_dash() and _dash_charges > 0:
+        var cancel_dir := Input.get_axis("move_left", "move_right")
+        if absf(cancel_dir) > 0.01:
+            facing = int(signf(cancel_dir))
+        _abort_attack_recovery()
+        _start_dash()
+        return true
+    if _has_buffered_guard():
+        var guard_dir := Input.get_axis("move_left", "move_right")
+        if absf(guard_dir) > 0.01:
+            facing = int(signf(guard_dir))
+        _abort_attack_recovery()
+        _hold_armed = false
+        if face == Face.DEVOUT:
+            _start_block()
+        else:
+            _start_parry()
+        return true
+    if _attack_kind == "ground_slam_land" and _has_buffered_jump():
+        _abort_attack_recovery()
+        state = State.NORMAL
+        _try_consume_jump_input()
+        return true
+    return false
 
 
 func _update_hold(delta: float) -> void:
@@ -1072,14 +1532,52 @@ func _start_dash() -> void:
     _hold_armed = false
     _cancel_jump_state()
     _jump_pressed_tick = _NO_TICK
+    _jump_pressed_airborne = false
+    _dash_pressed_tick = _NO_TICK
+    _air_stall_t = 0.0
+    _ground_slamming = false
+    _mantling = false
+    if _drop_through_timer <= 0.0:
+        set_collision_mask_value(LAYER_ONEWAY_BIT, true)
     state = State.DASH
     _state_timer = DASH_TIME
     _dash_charges = maxi(_dash_charges - 1, 0)
     if _dash_charges < _dash_max_charges and _dash_cd <= 0.0:
         _dash_cd = DASH_COOLDOWN
-    _invuln = maxf(_invuln, DASH_TIME + 0.03)
-    velocity.y = 0.0
+    _dash_invuln = DASH_IFRAME_TIME
+    _invuln = maxf(_invuln, DASH_IFRAME_TIME)
+    _dash_dodge_triggered = false
+    _dash_ghost_cd = DASH_GHOST_INTERVAL
+    _spawn_dash_ghost()
+    velocity = Vector2(facing * DASH_SPEED, 0.0)
     Sfx.play("dash", -15.0, randf_range(0.95, 1.05))
+
+
+func _step_dash(delta: float) -> void:
+    velocity = Vector2(facing * DASH_SPEED, 0.0)
+    _dash_ghost_cd -= delta
+    if _dash_ghost_cd <= 0.0:
+        _dash_ghost_cd += DASH_GHOST_INTERVAL
+        _spawn_dash_ghost()
+    _state_timer -= delta
+    move_and_slide()
+    _record_ground_contact()
+    if _state_timer <= 0.0:
+        state = State.NORMAL
+        # 冲刺收尾零停顿衔接跑动、跳跃/二段跳或已缓冲的出刀/弹刀
+        var exit_dir := Input.get_axis("move_left", "move_right")
+        if absf(exit_dir) > 0.01 and _respawn_recovery_lock <= 0.0 and not _respawn_wait_for_move_release:
+            facing = int(signf(exit_dir))
+            var run_spd := (DEVOUT_SPEED if face == Face.DEVOUT else DEFIANT_SPEED) * GameState.move_speed_mult()
+            velocity.x = exit_dir * run_spd
+        else:
+            velocity.x *= 0.35
+        _try_consume_jump_input()
+        if state == State.NORMAL:
+            _handle_actions()
+    _age_trail(delta)
+    _update_hero_anim(delta)
+    queue_redraw()
 
 
 func _tick_obsession(delta: float) -> void:
@@ -1133,6 +1631,8 @@ func _switch_face() -> void:
 
 func _start_light() -> void:
     _cancel_charge()
+    _attack_pressed_tick = _NO_TICK
+    _ground_slamming = false
     _attack_empowered = false
     _empowered_shake_done = false
     _heavy_stage = 0
@@ -1147,6 +1647,7 @@ func _start_light() -> void:
     _beam_pending = -1.0
     _spin_t = 0.0
     state = State.ATTACK
+    _try_trigger_air_stall()
     velocity.x *= 0.3
     # 普攻附带的道具效果在这里兑现一次；重击 / 技能不消耗它们。
     _xiangwu_pending = false
@@ -1285,6 +1786,7 @@ func _start_skill() -> void:
 func _start_block() -> void:
     if face != Face.DEVOUT:
         return
+    _guard_pressed_tick = _NO_TICK
     _cancel_charge()
     state = State.BLOCK
     _block_parry_timer = BLOCK_PARRY_WINDOW
@@ -1294,6 +1796,7 @@ func _start_block() -> void:
 func _start_parry() -> void:
     if face != Face.DEFIANT:
         return
+    _guard_pressed_tick = _NO_TICK
     _cancel_charge()
     state = State.PARRY
     _parry_timer = PARRY_WINDOW
@@ -1405,6 +1908,7 @@ func _scan_blade_light() -> void:
     var reach := EMPOWERED_BLADE_REACH if _attack_empowered else BLADE_REACH
     var half_height := 30.0 if _attack_empowered else 28.0
     var hits := 0
+    var kills := 0
     for node in get_tree().get_nodes_in_group("enemies"):
         if not is_instance_valid(node):
             continue
@@ -1416,7 +1920,8 @@ func _scan_blade_light() -> void:
             continue
         if node.has_method("is_dead") and node.is_dead():
             continue
-        var diff := enemy.global_position - global_position
+        var enemy_pos := enemy.global_position
+        var diff := enemy_pos - global_position
         if absf(diff.y) > half_height:
             continue
         var forward := diff.x * facing
@@ -1429,20 +1934,30 @@ func _scan_blade_light() -> void:
         if node.has_method("take_damage"):
             node.take_damage(dmg, facing, EMPOWERED_BLADE_KNOCKBACK if _attack_empowered else 70.0, face)
             hits += 1
+            var killed: bool = not is_instance_valid(node) or (node.has_method("is_dead") and bool(node.is_dead()))
+            if killed:
+                kills += 1
+            var pcol := Color(1.0, 0.80, 0.42) if _attack_empowered else Color(0.96, 0.42, 0.30)
+            _spawn_impact_particles(enemy_pos, Vector2(float(facing), -0.30), 11 if (killed or _attack_empowered) else 4, pcol)
     if hits > 0:
         if _attack_empowered:
-            _hit_feedback(0.09, 5.2)
+            _hit_feedback(0.09, 5.4, Vector2(float(facing), 0.0), 0.18)
             Juice.ui_shake(4.8, 0.24)
             Sfx.play("hit", -2.0, 0.82)
             _spawn_text("强化斩!", global_position + Vector2(0.0, -40.0), Color(1.0, 0.82, 0.45))
+        elif kills > 0:
+            _hit_feedback(0.075, 4.8, Vector2(float(facing), 0.0), 0.16)
+            Juice.ui_shake(2.8, 0.16)
+            Sfx.play("hit", -3.0, 0.90)
         else:
-            _hit_feedback(0.035, 1.5)
+            _hit_feedback(Juice.HITSTOP_LIGHT, 1.4, Vector2(float(facing), 0.0), 0.10)
             Sfx.play("hit", -5.0, randf_range(0.94, 1.06))
 
 
 func _scan_dual_heavy() -> void:
     var dmg := _scaled_damage(DUAL_HEAVY_DAMAGE)
     var hits := 0
+    var kills := 0
     for node in get_tree().get_nodes_in_group("enemies"):
         if not is_instance_valid(node):
             continue
@@ -1454,7 +1969,8 @@ func _scan_dual_heavy() -> void:
             continue
         if node.has_method("is_dead") and node.is_dead():
             continue
-        var diff := enemy.global_position - global_position
+        var enemy_pos := enemy.global_position
+        var diff := enemy_pos - global_position
         if absf(diff.y) > 30.0:
             continue
         var forward := diff.x * facing
@@ -1464,8 +1980,14 @@ func _scan_dual_heavy() -> void:
         if node.has_method("take_damage"):
             node.take_damage(dmg, facing, 150.0, face)
             hits += 1
+            var killed: bool = not is_instance_valid(node) or (node.has_method("is_dead") and bool(node.is_dead()))
+            if killed:
+                kills += 1
+            _spawn_impact_particles(enemy_pos, Vector2(float(facing), -0.28), 11 if killed else 8, Color(1.0, 0.56, 0.32))
     if hits > 0:
-        _hit_feedback(0.065, 4.2)
+        var stop := 0.08 if kills > 0 else 0.065
+        var shk := 5.0 if kills > 0 else 4.2
+        _hit_feedback(stop, shk, Vector2(float(facing), 0.0), 0.16)
         Juice.ui_shake(3.4, 0.20)
         Sfx.play("hit", -4.0, 0.86)
 
@@ -1495,10 +2017,16 @@ func _do_axe_light_hit() -> void:
     _swing_t = 0.11
     _swing_radius = AXE_LIGHT_REACH
     _swing_color = Color(1.0, 0.84, 0.42)
-    var hits := _hit_enemies_front(AXE_LIGHT_REACH, AXE_LIGHT_DAMAGE, AXE_LIGHT_KNOCKBACK, 32.0)
+    var outcome := _hit_enemies_front_detailed(AXE_LIGHT_REACH, AXE_LIGHT_DAMAGE, AXE_LIGHT_KNOCKBACK, 32.0, Color(1.0, 0.86, 0.46), 5)
+    var hits: int = outcome["hits"]
+    var kills: int = outcome["kills"]
     _detonate_light_extras()
     if hits > 0:
-        _hit_feedback(0.045, 2.5)
+        if kills > 0:
+            _hit_feedback(0.078, 5.0, Vector2(float(facing), 0.0), 0.16)
+            Juice.ui_shake(2.8, 0.16)
+        else:
+            _hit_feedback(0.032, 1.8, Vector2(float(facing), 0.0), 0.11)
         Sfx.play("hit", -5.0, randf_range(1.02, 1.12))
 
 
@@ -1506,7 +2034,7 @@ func _do_axe_hit() -> void:
     var stage := clampi(_heavy_stage, 0, 2)
     var reach := AXE_REACH + AXE_CHARGE_REACH_BONUS[stage]
     Sfx.play("slam", -7.0 + float(stage), randf_range(0.92, 1.02) - 0.04 * stage)
-    Juice.shake(3.8 + 1.2 * stage, 0.16 + 0.04 * stage)
+    Juice.shake(3.8 + 1.2 * stage, 0.16 + 0.04 * stage, Vector2(float(facing), 0.18))
     Juice.ui_shake(2.6 + 1.2 * stage, 0.18 + 0.03 * stage)
     _swing_t = 0.18 + 0.02 * stage
     _swing_radius = reach
@@ -1525,12 +2053,9 @@ func _do_axe_hit() -> void:
     var intercepted: int = result["intercepted"]
     var poise_hits: int = result["poise_hits"]
     var gain: int = result["fire_gain"]
-    var stop := 0.07 + 0.02 * stage
-    var shake := 4.5 + 0.7 * stage
-    if broken > 0:
-        stop += 0.03
-        shake += 1.2
-    _hit_feedback(stop, shake)
+    var stop := minf(0.075 + 0.015 * float(stage) + (0.015 if broken > 0 else 0.0), Juice.HITSTOP_MAX)
+    var shake := 5.2 + 0.8 * float(stage) + (1.2 if broken > 0 else 0.0)
+    _hit_feedback(stop, shake, Vector2(float(facing), 0.22), 0.18 + 0.02 * float(stage))
     Sfx.play("hit", -4.0 + float(stage), 0.88 - 0.05 * stage)
     if stage >= 2:
         _spawn_text("二段重击!", global_position + Vector2(0.0, -42.0), Color(1.0, 0.90, 0.56))
@@ -1579,28 +2104,33 @@ func _scan_axe_break_hit(reach: float, base_damage: float, knockback: float, hal
             continue
         if not node.has_method("take_damage"):
             continue
+        var enemy_pos := enemy.global_position
         summary["hits"] += 1
+        var broke_this := false
         if stage >= 1 and node.has_method("take_break_hit"):
             var outcome: Dictionary = node.take_break_hit(dmg, facing, knockback, face, stage)
             match str(outcome.get("result", "normal")):
                 "broken":
+                    broke_this = true
                     summary["broken"] += 1
                     summary["fire_gain"] = maxi(int(summary["fire_gain"]), int(outcome.get("fire_gain", 0)))
                     summary["broken_tier"] = str(outcome.get("tier", "normal"))
-                    summary["last_pos"] = enemy.global_position + Vector2(0.0, -48.0)
+                    summary["last_pos"] = enemy_pos + Vector2(0.0, -48.0)
                 "intercepted":
                     summary["intercepted"] += 1
                     if int(summary["broken"]) == 0:
-                        summary["last_pos"] = enemy.global_position + Vector2(0.0, -48.0)
+                        summary["last_pos"] = enemy_pos + Vector2(0.0, -48.0)
                 "poise":
                     summary["poise_hits"] += 1
                     summary["poise_damage"] = maxf(float(summary["poise_damage"]), float(outcome.get("poise_damage", 0.0)))
                     if int(summary["broken"]) == 0 and int(summary["intercepted"]) == 0:
-                        summary["last_pos"] = enemy.global_position + Vector2(0.0, -56.0)
+                        summary["last_pos"] = enemy_pos + Vector2(0.0, -56.0)
                 _:
                     pass
         else:
             node.take_damage(dmg, facing, knockback, face)
+        var shard_col := Color(1.0, 0.92, 0.52) if broke_this else Color(1.0, 0.80, 0.38)
+        _spawn_impact_particles(enemy_pos, Vector2(float(facing), -0.32), 14 if broke_this else (10 + stage * 2), shard_col)
     return summary
 
 
@@ -1710,7 +2240,12 @@ func resolve_clash(enemy: Node) -> void:
 
 
 func _hit_enemies_front(reach: float, base_damage: float, knockback: float, half_height: float) -> int:
+    return int(_hit_enemies_front_detailed(reach, base_damage, knockback, half_height, Color(1.0, 0.84, 0.44), 4)["hits"])
+
+
+func _hit_enemies_front_detailed(reach: float, base_damage: float, knockback: float, half_height: float, spark_col: Color, base_sparks: int) -> Dictionary:
     var hits := 0
+    var kills := 0
     var dmg := _scaled_damage(base_damage)
     for node in get_tree().get_nodes_in_group("enemies"):
         if not is_instance_valid(node):
@@ -1720,7 +2255,8 @@ func _hit_enemies_front(reach: float, base_damage: float, knockback: float, half
             continue
         if node.has_method("is_dead") and node.is_dead():
             continue
-        var diff := enemy.global_position - global_position
+        var enemy_pos := enemy.global_position
+        var diff := enemy_pos - global_position
         if absf(diff.y) > half_height:
             continue
         var forward := diff.x * facing
@@ -1729,7 +2265,11 @@ func _hit_enemies_front(reach: float, base_damage: float, knockback: float, half
         if node.has_method("take_damage"):
             node.take_damage(dmg, facing, knockback, face)
             hits += 1
-    return hits
+            var killed: bool = not is_instance_valid(node) or (node.has_method("is_dead") and bool(node.is_dead()))
+            if killed:
+                kills += 1
+            _spawn_impact_particles(enemy_pos, Vector2(float(facing), -0.28), 11 if killed else base_sparks, spark_col)
+    return {"hits": hits, "kills": kills}
 
 
 func _hit_enemies_radius(radius: float, base_damage: float, knockback: float) -> int:
@@ -1753,9 +2293,9 @@ func _hit_enemies_radius(radius: float, base_damage: float, knockback: float) ->
     return hits
 
 
-func _hit_feedback(stop_seconds: float, shake_strength: float) -> void:
+func _hit_feedback(stop_seconds: float, shake_strength: float, dir: Vector2 = Vector2.ZERO, shake_duration: float = 0.14) -> void:
     Juice.hitstop(stop_seconds)
-    Juice.shake(shake_strength, 0.14)
+    Juice.shake(shake_strength, shake_duration, dir)
 
 
 func on_enemy_killed(kill_face: int) -> void:
@@ -1790,8 +2330,22 @@ func _spawn_text(text: String, pos: Vector2, color: Color) -> void:
     CombatText.spawn(get_parent(), pos, text, color)
 
 
+func _on_dash_iframe_dodge() -> void:
+    if _dash_dodge_triggered:
+        return
+    _dash_dodge_triggered = true
+    _dash_dodge_flash_t = 0.14
+    Sfx.play("dash", -12.0, 1.35)
+    _spawn_text("闪避!", global_position + Vector2(0.0, -36.0), Color(0.76, 0.92, 1.0))
+
+
 func take_damage(amount: int, from_pos: Vector2) -> void:
-    if state == State.DEAD or _invuln > 0.0 or state == State.DASH:
+    if state == State.DEAD:
+        return
+    if is_dash_invulnerable():
+        _on_dash_iframe_dodge()
+        return
+    if _invuln > 0.0:
         return
     if state == State.CLIMB:
         _exit_ladder(true)
@@ -1826,7 +2380,12 @@ func take_damage(amount: int, from_pos: Vector2) -> void:
 
 func receive_projectile(p: Projectile) -> String:
     ## 敌人的飞行物命中玩家：返回 "parried" / "dodged" / "perfect_block" / "blocked" / "hit"。
-    if state == State.DEAD or _invuln > 0.0 or state == State.DASH:
+    if state == State.DEAD:
+        return "dodged"
+    if is_dash_invulnerable():
+        _on_dash_iframe_dodge()
+        return "dodged"
+    if _invuln > 0.0:
         return "dodged"
     if state == State.CLIMB:
         _exit_ladder(true)
@@ -1861,17 +2420,20 @@ func _parry_success(at_pos: Vector2, label: String) -> void:
     _invuln = maxf(_invuln, 0.25)
     _flash = 0.14
     _parry_flash_t = 0.25
-    _hit_feedback(0.085, 3.0)
-    Juice.ui_shake(2.4, 0.16)
+    var push_dir := Vector2(float(facing), -0.18)
+    if at_pos.x > -900000.0:
+        var dx := at_pos.x - global_position.x
+        if absf(dx) > 0.5:
+            push_dir = Vector2(signf(dx), -0.18)
+    _hit_feedback(0.088, 5.0, push_dir, 0.18)
+    _spawn_impact_particles(global_position + Vector2(float(facing) * 14.0, -4.0), push_dir, 10, Color(1.0, 0.90, 0.58))
+    Juice.ui_shake(2.8, 0.16)
     Sfx.play("parry", -3.0, randf_range(0.97, 1.05))
     GameState.add_offering(face, OFFERING_PARRY)
     GameState.on_parry_success()
     if GameState.has_item("xiangwu") and state != State.DEAD:
         _xiangwu_ready = true
     _spawn_text(label, global_position + Vector2(0.0, -36.0), Color(1.0, 0.88, 0.55))
-    # at_pos 仅用于锚定特效位置，飘字固定在头顶
-    if at_pos.x == -999999.0:
-        pass
 
 
 func _try_daichang_consume() -> bool:
@@ -1896,13 +2458,19 @@ func _take_full_hit(amount: int, src_dir: int, _from_pos: Vector2) -> void:
         _exit_ladder(true)
     var scaled := int(ceil(amount * (1.0 + 0.08 * obsession_stacks)))
     _cancel_charge()
+    _ground_slamming = false
+    _mantling = false
+    _air_stall_t = 0.0
+    if _drop_through_timer <= 0.0:
+        set_collision_mask_value(LAYER_ONEWAY_BIT, true)
     _attack_empowered = false
     _lunge_left = 0.0
     _recoil_t = 0.0
     _muzzle_t = 0.0
     _spin_shock_t = 0.0
     _cancel_jump_state()
-    _hit_feedback(0.05, 4.0)
+    var hurt_dir := Vector2(-float(src_dir), 0.15) if src_dir != 0 else Vector2(-float(facing), 0.15)
+    _hit_feedback(0.05, 4.2, hurt_dir, 0.16)
     Juice.ui_shake(3.4, 0.22)
     Sfx.play("hurt", -3.0, randf_range(0.95, 1.05))
     _apply_damage(scaled)
@@ -1931,10 +2499,16 @@ func _apply_damage(value: int) -> void:
         if state == State.CLIMB:
             _exit_ladder(false)
         _drop_through_timer = 0.0
+        _ground_slamming = false
+        _mantling = false
+        _air_stall_t = 0.0
         set_collision_mask_value(LAYER_ONEWAY_BIT, true)
         state = State.DEAD
         _cancel_jump_state()
         _jump_pressed_tick = _NO_TICK
+        _attack_pressed_tick = _NO_TICK
+        _dash_pressed_tick = _NO_TICK
+        _guard_pressed_tick = _NO_TICK
         _attack_kind = ""
         _cancel_charge()
         _empowered_light = false
@@ -1944,6 +2518,11 @@ func _apply_damage(value: int) -> void:
         _xiangwu_pending = false
         _xueyong_t = 0.0
         _xueyong_pending = false
+        _dash_invuln = 0.0
+        _dash_dodge_triggered = false
+        _dash_dodge_flash_t = 0.0
+        _dash_ghost_cd = 0.0
+        _dash_ghosts.clear()
         _trail_points.clear()
         _trail_ages.clear()
         velocity = Vector2(-facing * 70.0, -130.0)
@@ -1965,6 +2544,126 @@ func _stagger_attacker(pos: Vector2, seconds: float) -> void:
             best = node
     if best != null and best_dist < 56.0 and best.has_method("stagger"):
         best.stagger(seconds)
+
+
+func _spawn_dash_ghost() -> void:
+    _dash_ghosts.append({
+        "pos": global_position,
+        "facing": facing,
+        "age": 0.0,
+        "devout": face == Face.DEVOUT,
+    })
+    while _dash_ghosts.size() > DASH_GHOST_MAX:
+        _dash_ghosts.pop_front()
+
+
+func _age_dash_ghosts(delta: float) -> void:
+    var i := _dash_ghosts.size() - 1
+    while i >= 0:
+        var g: Dictionary = _dash_ghosts[i]
+        var age := float(g.get("age", 0.0)) + delta
+        if age >= DASH_GHOST_LIFE:
+            _dash_ghosts.remove_at(i)
+        else:
+            g["age"] = age
+        i -= 1
+
+
+func _draw_dash_ghosts() -> void:
+    for g in _dash_ghosts:
+        var age := float(g.get("age", 0.0))
+        var alpha := clampf(1.0 - age / DASH_GHOST_LIFE, 0.0, 1.0) * 0.42
+        if alpha <= 0.01:
+            continue
+        var offset := (g.get("pos", global_position) as Vector2) - global_position
+        var ghost_facing := int(g.get("facing", facing))
+        var ghost_tint := Color(0.76, 0.90, 1.0, alpha) if bool(g.get("devout", true)) else Color(1.0, 0.72, 0.74, alpha)
+        HeroArt.draw_standing(self, ghost_facing, offset + Vector2(0.0, 17.0), ghost_tint, true)
+
+
+func _spawn_impact_particles(origin: Vector2, main_dir: Vector2, count: int, base_col: Color) -> void:
+    var dir_n := main_dir.normalized() if main_dir.length_squared() > 0.001 else Vector2(float(facing), -0.25).normalized()
+    var base_angle := dir_n.angle()
+    for i in count:
+        var spread := (float(i) / maxf(float(count - 1), 1.0) - 0.5) * 0.92 + randf_range(-0.14, 0.14)
+        var spd := randf_range(95.0, 235.0)
+        var life := randf_range(0.16, 0.28)
+        _impact_particles.append({
+            "pos": origin + Vector2(randf_range(-3.0, 3.0), randf_range(-8.0, 4.0)),
+            "vel": Vector2(cos(base_angle + spread), sin(base_angle + spread)) * spd,
+            "age": 0.0,
+            "life": life,
+            "size": 2.0 if i % 3 == 0 else 1.5,
+            "col": base_col.lightened(0.20) if i % 2 == 0 else base_col,
+            "gravity": 460.0,
+        })
+    while _impact_particles.size() > IMPACT_PARTICLE_MAX:
+        _impact_particles.pop_front()
+
+
+func _spawn_slam_dust(origin: Vector2) -> void:
+    var dust_col := Color(0.86, 0.80, 0.68, 0.92)
+    for side: float in [-1.0, 1.0]:
+        for i in 5:
+            var spd := 64.0 + float(i) * 28.0
+            _impact_particles.append({
+                "pos": origin + Vector2(side * (4.0 + float(i) * 2.0), -1.0),
+                "vel": Vector2(side * spd, -24.0 - float(i % 3) * 18.0),
+                "age": 0.0,
+                "life": 0.20 + float(i % 2) * 0.06,
+                "size": 2.0,
+                "col": dust_col,
+                "gravity": 260.0,
+            })
+    while _impact_particles.size() > IMPACT_PARTICLE_MAX:
+        _impact_particles.pop_front()
+
+
+func _age_impact_particles(delta: float) -> void:
+    var i := _impact_particles.size() - 1
+    while i >= 0:
+        var p: Dictionary = _impact_particles[i]
+        var age := float(p.get("age", 0.0)) + delta
+        var life := float(p.get("life", 0.2))
+        if age >= life:
+            _impact_particles.remove_at(i)
+        else:
+            var vel: Vector2 = p.get("vel", Vector2.ZERO)
+            vel.y += float(p.get("gravity", 420.0)) * delta
+            vel.x = move_toward(vel.x, 0.0, 320.0 * delta)
+            p["vel"] = vel
+            p["pos"] = (p.get("pos", global_position) as Vector2) + vel * delta
+            p["age"] = age
+        i -= 1
+
+
+func _draw_impact_particles() -> void:
+    for p in _impact_particles:
+        var age := float(p.get("age", 0.0))
+        var life := maxf(float(p.get("life", 0.2)), 0.001)
+        var alpha := clampf(1.0 - age / life, 0.0, 1.0)
+        var col: Color = p.get("col", Color.WHITE)
+        col.a *= alpha
+        var rel := (p.get("pos", global_position) as Vector2) - global_position
+        var sz := float(p.get("size", 2.0))
+        draw_rect(Rect2(roundf(rel.x), roundf(rel.y), sz, sz), col)
+
+
+func _draw_ground_slam_fx() -> void:
+    if _ground_slamming:
+        var streak_col := Color(1.0, 0.88, 0.56, 0.82) if face == Face.DEVOUT else Color(1.0, 0.46, 0.28, 0.85)
+        for i in 3:
+            var sx := float(i - 1) * 5.0
+            draw_line(Vector2(sx, -24.0 - float(i % 2) * 8.0), Vector2(sx, 14.0), streak_col, 1.5)
+    if _slam_fx_t <= 0.0:
+        return
+    var progress := 1.0 - clampf(_slam_fx_t / GROUND_SLAM_FX_TIME, 0.0, 1.0)
+    var alpha := 1.0 - progress
+    var origin := _slam_fx_pos - global_position
+    var span := roundf(14.0 + (GROUND_SLAM_RADIUS - 8.0) * progress)
+    var wave_col := Color(1.0, 0.88, 0.52, alpha * 0.88) if face == Face.DEVOUT else Color(1.0, 0.52, 0.32, alpha * 0.88)
+    draw_rect(Rect2(roundf(origin.x - span), roundf(origin.y - 2.0), span * 2.0, 2.0), wave_col)
+    draw_arc(origin, span * 0.68, PI + 0.18, TAU - 0.18, 14, Color(1.0, 0.95, 0.80, alpha * 0.65), 1.6)
 
 
 func _age_trail(delta: float) -> void:
@@ -2004,20 +2703,30 @@ func _draw() -> void:
         # 坠落回拉后的整副角色闪烁：暗相位整帧不绘制，与普通受击无敌的半透明区分。
         return
 
+    _draw_dash_ghosts()
     _draw_charge_trail()
     _draw_double_jump_fx()
+    _draw_ground_slam_fx()
+    _draw_impact_particles()
     _draw_lunge_streaks()
     _draw_recoil_streaks()
     draw_rect(Rect2(-9, 16, 18, 3), Color(0.0, 0.0, 0.0, 0.35))
     # 手绘立绘/逐帧精灵表用于主角身体；武器层优先读外部像素序列帧，未提供时回退程序武器并跟随动作姿态。
     var hit_flash := _flash > 0.0
     var hero_tint := Color.WHITE if hit_flash else HeroArt.tint_for_face(face == Face.DEVOUT)
-    if not hit_flash and _invuln > 0.0:
+    var dash_iframe := is_dash_invulnerable()
+    if not hit_flash and dash_iframe:
+        hero_tint = hero_tint.lerp(Color(0.84, 0.94, 1.0, 1.0), 0.35)
+        hero_tint.a = 0.50
+    elif not hit_flash and _invuln > 0.0:
         hero_tint.a = 0.75
     var feet := Vector2(0.0, 17.0) + _jitter
     HeroArt.draw_body(self, _hero_anim, facing, feet, hero_tint, hit_flash)
     var drew_weapon_sprite := HeroArt.draw_weapon_layer(self, _hero_anim, facing, feet, hero_tint, hit_flash)
     draw_set_transform(_jitter, 0.0, Vector2.ONE)
+    if _dash_dodge_flash_t > 0.0:
+        var df := clampf(_dash_dodge_flash_t / 0.14, 0.0, 1.0)
+        draw_arc(Vector2(0.0, -4.0), 16.0 + 10.0 * (1.0 - df), 0.0, TAU, 20, Color(0.76, 0.92, 1.0, 0.75 * df), 1.6)
 
     if face == Face.DEVOUT:
         draw_arc(Vector2(0, -26) + _hero_anim.body_offset_px(), 8.5, 0.0, TAU, 16, Color(0.95, 0.82, 0.40, 0.75), 1.5)

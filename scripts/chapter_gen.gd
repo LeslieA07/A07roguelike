@@ -4,7 +4,7 @@ class_name ChapterGen
 ## 保持 generate_chapter(seed_value) -> Array[Dictionary] 接口兼容，返回 1 张 2880×960 无缝大图：
 ## - 6×4 宏观网格（单格 480×240 px），按确定性种子生成 14~18 个连通房间格（约 60%~75% 覆盖率）；
 ## - 拓扑包含：起点厅 → 蜿蜒主干道 → 至少 3 条独立支路/死胡同（覆盖上层钟楼、中层回廊、下层墓室）→ 终点圣所；
-## - 左右连通留出 112px 高门洞，上下连通开辟 128px 宽立体竖井，配齐分段铁梯与多层可下穿单向薄板；
+## - 左右连通留出 112px 高门洞，上下连通开辟 128px 宽立体竖井；二段跳可直达（<=84px）的薄板不加梯子，仅高差 >84px 的跨层竖井（2 段 120px）与高阁薄板（112px）配齐熟铁梯；
 ## - 未激活空白格全部用实心墙封死，整图外围闭环封顶；
 ## - 探索点位：独立支路静堂放置无名供台（altar_pos），死胡同/高低支路末端放置 1~2 座不重复晦龛，
 ##   独立内殿放置 2 名精英镇守者，全图分散 24~30 只普通怪（总怪约 26~32 只）。
@@ -40,7 +40,7 @@ const EXIT_WIDTH := 160.0
 const MAX_SAFE_GAP_WIDTH := 72.0
 const MAX_SINGLE_JUMP_RISE := 48.0
 const MAX_DOUBLE_JUMP_RISE := 84.0
-const MAX_LADDER_REACH_RISE := 96.0
+const MAX_LADDER_REACH_RISE := 144.0
 
 
 static func generate_chapter(seed_value: int) -> Array[Dictionary]:
@@ -535,35 +535,32 @@ static func _build_cell_geometry(
 	else:
 		solids.append(Rect2(ox + WALL_W, oy + LOCAL_FLOOR_Y, CELL_W - WALL_W * 2.0, FLOOR_THICKNESS))
 
-	# 4. 室内立体结构模板
+	# 4. 室内立体结构模板（二段跳可直达 <=84px 的薄板不加梯子；熟铁梯仅配给 >84px 的跨层竖井与高阁）
 	var template_name := role
 	if has_up:
-		# 上方有竖井落入本格：配齐 3 段铁梯（每段高 80px <= 96px）与多层可下穿薄板
+		# 上方有竖井落入本格：重构为 2 段各 120px 熟铁梯 + 井中单块 oy+88 中转薄板（120px > 84px，二段跳无法直接跳过）
 		template_name = "vertical_shaft"
-		platforms.append(Rect2(ox + 168.0, oy + 48.0, 144.0, PLATFORM_THICKNESS))
-		platforms.append(Rect2(ox + 168.0, oy + 128.0, 144.0, PLATFORM_THICKNESS))
-		platforms.append(Rect2(ox + 64.0, oy + 168.0, 84.0, PLATFORM_THICKNESS))
+		platforms.append(Rect2(ox + 168.0, oy + 88.0, 144.0, PLATFORM_THICKNESS))
+		platforms.append(Rect2(ox + 64.0, oy + 176.0, 84.0, PLATFORM_THICKNESS))
 		if not is_abyss:
 			platforms.append(Rect2(ox + 332.0, oy + 88.0, 84.0, PLATFORM_THICKNESS))
 
-		ladders.append({"x": ox + 240.0, "top_y": oy - 32.0, "bottom_y": oy + 48.0, "width": LADDER_WIDTH})
-		ladders.append({"x": ox + 206.0, "top_y": oy + 48.0, "bottom_y": oy + 128.0, "width": LADDER_WIDTH})
-		ladders.append({"x": ox + 274.0, "top_y": oy + 128.0, "bottom_y": oy + LOCAL_FLOOR_Y, "width": LADDER_WIDTH})
+		ladders.append({"x": ox + 216.0, "top_y": oy - 32.0, "bottom_y": oy + 88.0, "width": LADDER_WIDTH})
+		ladders.append({"x": ox + 264.0, "top_y": oy + 88.0, "bottom_y": oy + LOCAL_FLOOR_Y, "width": LADDER_WIDTH})
 
 		enemy_slots.append({"x": ox + 112.0, "surface_y": oy + LOCAL_FLOOR_Y, "min_x": ox + 40.0, "max_x": ox + 164.0, "role": "melee", "weight": 1.1})
 		if not is_abyss:
 			enemy_slots.append({"x": ox + 368.0, "surface_y": oy + LOCAL_FLOOR_Y, "min_x": ox + 314.0, "max_x": ox + 440.0, "role": "heavy", "weight": 1.1})
 			enemy_slots.append({"x": ox + 374.0, "surface_y": oy + 88.0, "min_x": ox + 342.0, "max_x": ox + 406.0, "role": "ranged", "weight": 1.0})
 			cursed_slots.append({"x": ox + 382.0, "surface_y": oy + 88.0})
-		enemy_slots.append({"x": ox + 240.0, "surface_y": oy + 128.0, "min_x": ox + 180.0, "max_x": ox + 300.0, "role": "elite_anchor", "weight": 1.2})
-		enemy_slots.append({"x": ox + 240.0, "surface_y": oy + 48.0, "min_x": ox + 180.0, "max_x": ox + 300.0, "role": "ranged", "weight": 1.0})
-		cursed_slots.append({"x": ox + 106.0, "surface_y": oy + 168.0})
+		enemy_slots.append({"x": ox + 240.0, "surface_y": oy + 88.0, "min_x": ox + 180.0, "max_x": ox + 300.0, "role": "elite_anchor", "weight": 1.2})
+		enemy_slots.append({"x": ox + 106.0, "surface_y": oy + 176.0, "min_x": ox + 74.0, "max_x": ox + 138.0, "role": "ranged", "weight": 1.0})
+		cursed_slots.append({"x": ox + 106.0, "surface_y": oy + 176.0})
 	elif has_down:
-		# 竖井顶口厅：井口左右配二层悬廊与攀爬梯，方便俯瞰与高处探索
+		# 竖井顶口厅：井口左右二层悬廊高差 64px <= 84px，靠二段跳与下穿通行，不设冗余矮梯
 		template_name = "shaft_crown"
 		platforms.append(Rect2(ox + 64.0, oy + 144.0, 112.0, PLATFORM_THICKNESS))
 		platforms.append(Rect2(ox + 304.0, oy + 144.0, 112.0, PLATFORM_THICKNESS))
-		ladders.append({"x": ox + 92.0, "top_y": oy + 144.0, "bottom_y": oy + LOCAL_FLOOR_Y, "width": LADDER_WIDTH})
 		if role != "start" and role != "altar":
 			enemy_slots.append({"x": ox + 116.0, "surface_y": oy + LOCAL_FLOOR_Y, "min_x": ox + 40.0, "max_x": ox + 166.0, "role": "melee", "weight": 1.0})
 			enemy_slots.append({"x": ox + 368.0, "surface_y": oy + LOCAL_FLOOR_Y, "min_x": ox + 314.0, "max_x": ox + 440.0, "role": "heavy", "weight": 1.1})
@@ -573,29 +570,23 @@ static func _build_cell_geometry(
 	elif role == "start":
 		template_name = "start_narthex"
 		platforms.append(Rect2(ox + 164.0, oy + 148.0, 176.0, PLATFORM_THICKNESS))
-		ladders.append({"x": ox + 196.0, "top_y": oy + 148.0, "bottom_y": oy + LOCAL_FLOOR_Y, "width": LADDER_WIDTH})
 	elif role == "altar":
 		template_name = "silent_chapel"
-		# 中央微抬 16px 静堂祭坛台（实心石阶），上方两侧对称烛架薄台
+		# 中央微抬 16px 静堂祭坛台（实心石阶），上方两侧对称烛架薄台（高差 68px <= 84px，二段跳直达）
 		solids.append(Rect2(ox + 156.0, oy + 192.0, 168.0, 16.0))
 		platforms.append(Rect2(ox + 64.0, oy + 140.0, 84.0, PLATFORM_THICKNESS))
 		platforms.append(Rect2(ox + 332.0, oy + 140.0, 84.0, PLATFORM_THICKNESS))
-		ladders.append({"x": ox + 88.0, "top_y": oy + 140.0, "bottom_y": oy + LOCAL_FLOOR_Y, "width": LADDER_WIDTH})
 	elif role == "exit":
 		template_name = "exit_sanctuary"
 		platforms.append(Rect2(ox + 84.0, oy + 146.0, 184.0, PLATFORM_THICKNESS))
-		ladders.append({"x": ox + 116.0, "top_y": oy + 146.0, "bottom_y": oy + LOCAL_FLOOR_Y, "width": LADDER_WIDTH})
 		enemy_slots.append({"x": ox + 196.0, "surface_y": oy + LOCAL_FLOOR_Y, "min_x": ox + 48.0, "max_x": ox + 340.0, "role": "heavy", "weight": 1.3})
 		enemy_slots.append({"x": ox + 184.0, "surface_y": oy + 146.0, "min_x": ox + 96.0, "max_x": ox + 256.0, "role": "ranged", "weight": 1.1})
 	elif role == "elite_wing":
 		template_name = "elite_inner_sanctum"
-		# 精英内殿：宽敞底层冲杀场 + 左右双层翼台 + 顶层中央秘龛台
+		# 精英内殿：宽敞底层冲杀场 + 左右双层翼台（高差 62px）+ 顶层中央秘龛台（高差 54px），全由二段跳与下穿机动穿梭
 		platforms.append(Rect2(ox + 68.0, oy + 146.0, 132.0, PLATFORM_THICKNESS))
 		platforms.append(Rect2(ox + 280.0, oy + 146.0, 132.0, PLATFORM_THICKNESS))
 		platforms.append(Rect2(ox + 184.0, oy + 92.0, 112.0, PLATFORM_THICKNESS))
-		ladders.append({"x": ox + 96.0, "top_y": oy + 146.0, "bottom_y": oy + LOCAL_FLOOR_Y, "width": LADDER_WIDTH})
-		ladders.append({"x": ox + 384.0, "top_y": oy + 146.0, "bottom_y": oy + LOCAL_FLOOR_Y, "width": LADDER_WIDTH})
-		ladders.append({"x": ox + 196.0, "top_y": oy + 92.0, "bottom_y": oy + 146.0, "width": LADDER_WIDTH})
 		enemy_slots.append({"x": ox + 240.0, "surface_y": oy + LOCAL_FLOOR_Y, "min_x": ox + 56.0, "max_x": ox + 424.0, "role": "elite_anchor", "weight": 2.0})
 		enemy_slots.append({"x": ox + 344.0, "surface_y": oy + 146.0, "min_x": ox + 292.0, "max_x": ox + 400.0, "role": "elite_anchor", "weight": 2.0})
 		enemy_slots.append({"x": ox + 136.0, "surface_y": oy + 146.0, "min_x": ox + 80.0, "max_x": ox + 188.0, "role": "ranged", "weight": 1.1})
@@ -603,10 +594,9 @@ static func _build_cell_geometry(
 		cursed_slots.append({"x": ox + 244.0, "surface_y": oy + 92.0})
 	elif is_abyss:
 		template_name = "abyss_crypt_bridge"
-		# 无底深渊裂隙 lx ∈ [212, 268]，薄平台仅架设在左右实心地面正上方
+		# 无底深渊裂隙 lx ∈ [212, 268]，薄平台（高差 60px）仅架设在左右实心地面正上方
 		platforms.append(Rect2(ox + 64.0, oy + 148.0, 128.0, PLATFORM_THICKNESS))
 		platforms.append(Rect2(ox + 288.0, oy + 148.0, 128.0, PLATFORM_THICKNESS))
-		ladders.append({"x": ox + 92.0, "top_y": oy + 148.0, "bottom_y": oy + LOCAL_FLOOR_Y, "width": LADDER_WIDTH})
 		enemy_slots.append({"x": ox + 132.0, "surface_y": oy + LOCAL_FLOOR_Y, "min_x": ox + 44.0, "max_x": ox + 198.0, "role": "melee", "weight": 1.1})
 		enemy_slots.append({"x": ox + 356.0, "surface_y": oy + LOCAL_FLOOR_Y, "min_x": ox + 282.0, "max_x": ox + 436.0, "role": "heavy", "weight": 1.2})
 		enemy_slots.append({"x": ox + 352.0, "surface_y": oy + 148.0, "min_x": ox + 300.0, "max_x": ox + 404.0, "role": "ranged", "weight": 1.1})
@@ -627,8 +617,6 @@ static func _build_cell_geometry(
 				template_name = "cloister_tiers_flip" if flip else "cloister_tiers"
 				platforms.append(Rect2(ox + fx.call(88.0, 212.0), oy + 150.0, 212.0, PLATFORM_THICKNESS))
 				platforms.append(Rect2(ox + fx.call(196.0, 148.0), oy + 96.0, 148.0, PLATFORM_THICKNESS))
-				ladders.append({"x": ox + fx.call(118.0), "top_y": oy + 150.0, "bottom_y": oy + LOCAL_FLOOR_Y, "width": LADDER_WIDTH})
-				ladders.append({"x": ox + fx.call(228.0), "top_y": oy + 96.0, "bottom_y": oy + 150.0, "width": LADDER_WIDTH})
 				enemy_slots.append(fslot.call(200.0, 44.0, 436.0, LOCAL_FLOOR_Y, "melee", 1.2))
 				enemy_slots.append(fslot.call(368.0, 240.0, 436.0, LOCAL_FLOOR_Y, "heavy", 1.1))
 				enemy_slots.append(fslot.call(176.0, 100.0, 288.0, 150.0, "melee", 1.0))
@@ -636,10 +624,9 @@ static func _build_cell_geometry(
 				cursed_slots.append({"x": ox + fx.call(316.0), "surface_y": oy + 96.0})
 			1:
 				template_name = "stepped_nave_flip" if flip else "stepped_nave"
-				# 中央隆起 32px 实心石台（ly = 176，高差 32px <= 单跳 48px）+ 高层悬板
+				# 中央隆起 32px 实心石台（ly = 176，高差 32px <= 单跳 48px）+ 高层悬板（高差 60px <= 二段跳 84px）
 				solids.append(Rect2(ox + fx.call(152.0, 176.0), oy + 176.0, 176.0, 32.0))
 				platforms.append(Rect2(ox + fx.call(168.0, 144.0), oy + 116.0, 144.0, PLATFORM_THICKNESS))
-				ladders.append({"x": ox + fx.call(196.0), "top_y": oy + 116.0, "bottom_y": oy + 176.0, "width": LADDER_WIDTH})
 				enemy_slots.append(fslot.call(92.0, 42.0, 140.0, LOCAL_FLOOR_Y, "melee", 1.0))
 				enemy_slots.append(fslot.call(240.0, 164.0, 316.0, 176.0, "heavy", 1.3))
 				enemy_slots.append(fslot.call(252.0, 180.0, 300.0, 116.0, "ranged", 1.1))
@@ -647,24 +634,21 @@ static func _build_cell_geometry(
 				cursed_slots.append({"x": ox + fx.call(286.0), "surface_y": oy + 116.0})
 			2:
 				template_name = "sunken_trench_flip" if flip else "sunken_trench"
-				# 左右两侧各抬升 24px 实心侧台，中央形成沉降槽 + 跨槽铁栈桥
+				# 左右两侧各抬升 24px 实心侧台，中央形成沉降槽 + 跨槽铁栈桥（高差 72px <= 84px）
 				solids.append(Rect2(ox + fx.call(84.0, 84.0), oy + 184.0, 84.0, 24.0))
 				solids.append(Rect2(ox + fx.call(312.0, 84.0), oy + 184.0, 84.0, 24.0))
 				platforms.append(Rect2(ox + fx.call(140.0, 200.0), oy + 136.0, 200.0, PLATFORM_THICKNESS))
-				ladders.append({"x": ox + fx.call(240.0), "top_y": oy + 136.0, "bottom_y": oy + LOCAL_FLOOR_Y, "width": LADDER_WIDTH})
 				enemy_slots.append(fslot.call(240.0, 180.0, 300.0, LOCAL_FLOOR_Y, "heavy", 1.2))
 				enemy_slots.append(fslot.call(126.0, 94.0, 158.0, 184.0, "ranged", 1.0))
 				enemy_slots.append(fslot.call(256.0, 154.0, 326.0, 136.0, "melee", 1.1))
 				cursed_slots.append({"x": ox + fx.call(164.0), "surface_y": oy + 136.0})
 			_:
 				template_name = "belfry_loft_flip" if flip else "belfry_loft"
-				# 三级递进秘阁：非常适合支路死胡同藏匿晦龛
-				platforms.append(Rect2(ox + fx.call(72.0, 184.0), oy + 152.0, 184.0, PLATFORM_THICKNESS))
+				# 单块离地 112px（oy + 96.0）高阁薄板 + 112px 直达熟铁梯：爬梯摸高台晦龛 + 薄板下穿速降
 				platforms.append(Rect2(ox + fx.call(184.0, 196.0), oy + 96.0, 196.0, PLATFORM_THICKNESS))
-				ladders.append({"x": ox + fx.call(104.0), "top_y": oy + 152.0, "bottom_y": oy + LOCAL_FLOOR_Y, "width": LADDER_WIDTH})
-				ladders.append({"x": ox + fx.call(216.0), "top_y": oy + 96.0, "bottom_y": oy + 152.0, "width": LADDER_WIDTH})
-				enemy_slots.append(fslot.call(260.0, 44.0, 436.0, LOCAL_FLOOR_Y, "melee", 1.2))
-				enemy_slots.append(fslot.call(164.0, 86.0, 242.0, 152.0, "heavy", 1.1))
+				ladders.append({"x": ox + fx.call(216.0), "top_y": oy + 96.0, "bottom_y": oy + LOCAL_FLOOR_Y, "width": LADDER_WIDTH})
+				enemy_slots.append(fslot.call(332.0, 220.0, 436.0, LOCAL_FLOOR_Y, "melee", 1.2))
+				enemy_slots.append(fslot.call(136.0, 44.0, 240.0, LOCAL_FLOOR_Y, "heavy", 1.1))
 				enemy_slots.append(fslot.call(300.0, 198.0, 366.0, 96.0, "ranged", 1.1))
 				cursed_slots.append({"x": ox + fx.call(352.0), "surface_y": oy + 96.0})
 

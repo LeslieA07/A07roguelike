@@ -61,6 +61,11 @@ func _run() -> void:
 	await _test_corner_correction()
 	await _test_oneway_platform_drop_through()
 	await _test_ladder_climbing()
+	await _test_dash_iframes()
+	await _test_action_input_buffers()
+	await _test_recovery_cancels_and_dash_chain()
+	await _test_air_stall_and_ground_slam()
+	await _test_ledge_mantle()
 	await _clear_stage()
 	await _test_cliff_respawn()
 	_release_inputs()
@@ -922,3 +927,468 @@ func _test_cliff_respawn() -> void:
 	chapter.queue_free()
 	await get_tree().process_frame
 	await _wait_physics(1)
+
+
+func _test_dash_iframes() -> void:
+	print("  -- 8. Shift 冲刺无敌帧与闪避反馈 --")
+	var solids: Array[Rect2] = [Rect2(0.0, 220.0, 640.0, 24.0)]
+	var player := await _make_stage(solids, Vector2(120.0, 203.0), 4)
+	player._invuln = 0.0
+	player._dash_invuln = 0.0
+	player.obsession_stacks = 0
+	var hp0 := player.hp
+
+	# 1. 按下 Shift（dash）立即进入冲刺并开启无敌帧与残影。
+	Input.action_press("dash")
+	await _step()
+	Input.action_release("dash")
+	_check(player.state == Player.State.DASH, "按 Shift 立即进入冲刺状态")
+	_check(player.is_dash_invulnerable() and player.dash_invuln_remaining() >= Player.DASH_IFRAME_TIME - 0.03, "冲刺瞬间激活 Shift 无敌帧（含收尾容错窗口）")
+	_check(player.dash_ghost_count() >= 1, "冲刺无敌期间生成残影视觉反馈")
+
+	# 2. 冲刺中遭遇近战攻击：免伤、不进入受击硬直、触发闪避反馈。
+	await _wait_physics(2)
+	player.take_damage(15, player.global_position + Vector2(18.0, 0.0))
+	_check(player.hp == hp0 and player.state == Player.State.DASH, "冲刺无敌帧内近战攻击零伤害且不打断冲刺")
+	_check(player._dash_dodge_triggered, "冲刺无敌躲避攻击后触发闪避反馈状态")
+
+	# 3. 冲刺中遭遇敌方飞行物：返回 dodged 且不扣血。
+	var orb := Projectile.new()
+	orb.team = Projectile.Team.ENEMY
+	orb.kind = Projectile.Kind.ORB
+	orb.damage = 14.0
+	_stage.add_child(orb)
+	orb.global_position = player.global_position
+	var proj_res := player.receive_projectile(orb)
+	_check(proj_res == "dodged" and player.hp == hp0, "冲刺无敌帧内敌方飞行物被直接穿过（dodged）且零伤害")
+	orb.queue_free()
+
+	# 4. 冲刺动作刚结束时仍在收尾无敌容错窗口内，继续免伤。
+	var waited := 0
+	while player.state == Player.State.DASH and waited < 20:
+		await _step()
+		waited += 1
+	_check(player.state != Player.State.DASH and player.is_dash_invulnerable(), "冲刺位移刚结束时保留短暂收尾无敌帧")
+	player.take_damage(12, player.global_position + Vector2(18.0, 0.0))
+	_check(player.hp == hp0, "冲刺收尾无敌帧内依旧免伤")
+
+	# 5. 无敌帧彻底结束后恢复正常受击。
+	await _wait_physics(8)
+	_check(not player.is_dash_invulnerable() and player._invuln <= 0.001, "冲刺无敌帧自然结束，不会变成永久无敌")
+	player.take_damage(10, player.global_position + Vector2(18.0, 0.0))
+	_check(player.hp < hp0, "冲刺无敌帧结束后恢复正常受伤结算")
+
+
+# ───────────────────────── 全动作输入缓冲与后摇取消 ─────────────────────────
+
+func _spawn_test_enemy(pos: Vector2, hp_val: int = 80, frozen: bool = false) -> DummyEnemy:
+	var e := DummyEnemy.new()
+	e.position = pos
+	e.max_hp = hp_val
+	e.hp = hp_val
+	e.ai_frozen = frozen
+	e.aggro_range = 0.0
+	e.fall_out_y = 1200.0
+	_stage.add_child(e)
+	return e
+
+
+func _test_action_input_buffers() -> void:
+	print("  -- 9. 普攻 / 冲刺 / 格挡弹刀输入缓冲 --")
+	var solids: Array[Rect2] = [Rect2(0.0, 260.0, 640.0, 40.0)]
+	var player := await _make_stage(solids, Vector2(140.0, 243.0), 4)
+	Juice.reset()
+
+	# 1. 普攻输入缓冲：受击硬直结束前 4 帧（<= ACTION_BUFFER_TICKS）轻点攻击，恢复瞬间自动出刀不吞键。
+	player.state = Player.State.HURT
+	player._state_timer = 4.0 / 60.0
+	player._attack_cd = 0.0
+	Input.action_press("attack")
+	await _step()
+	Input.action_release("attack")
+	_check(player.state == Player.State.HURT, "攻击缓冲前置：按下攻击时角色仍处于受击硬直中")
+	var buffered_attack_fired := false
+	for _i in 6:
+		await _step()
+		if player.state == Player.State.ATTACK:
+			buffered_attack_fired = true
+			break
+	_check(buffered_attack_fired, "硬直结束前 %d 帧内轻点普攻，恢复瞬间自动衔接出刀（不吞键）" % Player.ACTION_BUFFER_TICKS)
+
+	# 超过 ACTION_BUFFER_TICKS 的过期普攻不会迟到误触发
+	for _i in 24:
+		await _step()
+		if player.state == Player.State.NORMAL and player._attack_cd <= 0.0:
+			break
+	player.state = Player.State.HURT
+	player._state_timer = 13.0 / 60.0
+	Input.action_press("attack")
+	await _step()
+	Input.action_release("attack")
+	var stale_attack_fired := false
+	for _i in 16:
+		await _step()
+		if player.state == Player.State.ATTACK:
+			stale_attack_fired = true
+	_check(not stale_attack_fired and player.state == Player.State.NORMAL, "超过缓冲窗口的旧普攻输入不会迟到误触发")
+
+	# 2. 冲刺输入缓冲：硬直结束前 4 帧轻点 Shift，恢复瞬间自动触发冲刺。
+	player.state = Player.State.HURT
+	player._state_timer = 4.0 / 60.0
+	player._dash_charges = 1
+	Input.action_press("dash")
+	await _step()
+	Input.action_release("dash")
+	var buffered_dash_fired := false
+	for _i in 6:
+		await _step()
+		if player.state == Player.State.DASH:
+			buffered_dash_fired = true
+			break
+	_check(buffered_dash_fired, "硬直收尾前夕提前轻点冲刺，恢复瞬间自动冲刺")
+	for _i in 20:
+		await _step()
+		if player.state == Player.State.NORMAL:
+			break
+
+	# 3. 弹刀输入缓冲：逆面在硬直收尾前 4 帧轻点右键/K，恢复瞬间自动进入弹刀窗口。
+	player.face = Player.Face.DEFIANT
+	player.state = Player.State.HURT
+	player._state_timer = 4.0 / 60.0
+	Input.action_press("guard")
+	await _step()
+	Input.action_release("guard")
+	var buffered_parry_fired := false
+	for _i in 6:
+		await _step()
+		if player.state == Player.State.PARRY:
+			buffered_parry_fired = true
+			break
+	_check(buffered_parry_fired, "逆面状态切换前夕提前轻点格挡键，恢复瞬间自动展开弹刀窗口")
+	_release_inputs()
+
+
+func _test_recovery_cancels_and_dash_chain() -> void:
+	print("  -- 10. 冲刺/弹刀/格挡打断攻击后摇与冲刺收尾零停顿衔接 --")
+	var solids: Array[Rect2] = [Rect2(0.0, 260.0, 720.0, 40.0)]
+	var player := await _make_stage(solids, Vector2(140.0, 243.0), 4)
+	var dummy := _spawn_test_enemy(Vector2(172.0, 245.0), 120, true)
+	await _wait_physics(2)
+	Juice.reset()
+
+	# 1. 顺面挥斧命中进入后摇后，按冲刺立即打断漫长收招（保留有效伤害判定）。
+	player.face = Player.Face.DEVOUT
+	player.facing = 1
+	player._dash_max_charges = 2
+	player._dash_charges = 2
+	var hp_before := dummy.hp
+	Input.action_press("attack")
+	await _step()
+	Input.action_release("attack")
+	var hit_entered_recovery := false
+	for _i in 10:
+		await _step()
+		if dummy.hp < hp_before and player.is_in_attack_recovery():
+			hit_entered_recovery = true
+			break
+	Juice.reset()
+	var remaining_recovery := player._state_timer
+	Input.action_press("dash")
+	await _step()
+	Input.action_release("dash")
+	_check(hit_entered_recovery and dummy.hp == hp_before - 12, "后摇取消前置：顺面挥斧有效命中帧已完整结算伤害")
+	_check(remaining_recovery > 0.12 and player.state == Player.State.DASH, "冲刺可在攻击后摇阶段随时打断收招（无需等完剩余 %.2fs 后摇）" % remaining_recovery)
+	for _i in 20:
+		await _step()
+		if player.state == Player.State.NORMAL:
+			break
+
+	# 2. 逆面双刀快斩命中进入后摇后，按弹刀立即打断收招进入 PARRY。
+	Juice.reset()
+	player.face = Player.Face.DEFIANT
+	player.facing = 1
+	player.position = Vector2(144.0, 243.0)
+	player._attack_cd = 0.0
+	dummy.position = Vector2(170.0, 245.0)
+	var hp_before_blade := dummy.hp
+	Input.action_press("attack")
+	await _step()
+	Input.action_release("attack")
+	var blade_recovery_ready := false
+	for _i in 12:
+		await _step()
+		if player.is_in_attack_recovery():
+			blade_recovery_ready = true
+			break
+	Juice.reset()
+	Input.action_press("guard")
+	await _step()
+	Input.action_release("guard")
+	_check(blade_recovery_ready and dummy.hp == hp_before_blade - 7 and player.state == Player.State.PARRY, "弹刀可在逆面普攻后摇阶段立即打断收招转入弹刀态")
+	player.state = Player.State.NORMAL
+	player._parry_timer = 0.0
+
+	# 3. 顺面挥斧后摇按住格挡立即打断收招进入 BLOCK。
+	player.face = Player.Face.DEVOUT
+	player._attack_cd = 0.0
+	Input.action_press("attack")
+	await _step()
+	Input.action_release("attack")
+	for _i in 10:
+		await _step()
+		if player.is_in_attack_recovery():
+			break
+	Juice.reset()
+	Input.action_press("guard")
+	await _step()
+	_check(player.state == Player.State.BLOCK, "顺面格挡可在攻击后摇阶段立即打断收招举盾")
+	Input.action_release("guard")
+	await _step()
+
+	# 4. 冲刺结尾零停顿衔接跑动与空中二段跳（冲刺收尾前 3 帧预输入跳跃 + 按住方向）。
+	Juice.reset()
+	player.position = Vector2(140.0, 180.0)
+	player.velocity = Vector2(0.0, 20.0)
+	await _wait_physics(2)
+	player._coyote_until_tick = Player._NO_TICK
+	player._air_jumps_left = 1
+	player._dash_charges = 1
+	Input.action_press("move_right")
+	Input.action_press("dash")
+	await _step()
+	Input.action_release("dash")
+	_check(player.state == Player.State.DASH and not player.is_on_floor(), "冲刺衔接测试：角色在空中进入冲刺")
+	var pressed_buffered_dj := false
+	var chained_dj_on_exit := false
+	var exit_vx := 0.0
+	for _i in 20:
+		if player.state == Player.State.DASH and player._state_timer <= 3.5 / 60.0 and not pressed_buffered_dj:
+			pressed_buffered_dj = true
+			Input.action_press("jump")
+		await _step()
+		if player.state != Player.State.DASH:
+			chained_dj_on_exit = player.air_jumps_left() == 0 and player.velocity.y < -260.0
+			exit_vx = player.velocity.x
+			break
+	Input.action_release("jump")
+	Input.action_release("move_right")
+	_check(pressed_buffered_dj and chained_dj_on_exit and exit_vx > 100.0, "冲刺收尾直接无缝衔接二段跳与水平跑动，无零速硬停顿（vx=%.1f）" % exit_vx)
+	Juice.reset()
+
+
+# ───────────────────────── 空中微悬停、空中下砸与分级打击/敌人预警 ─────────────────────────
+
+func _test_air_stall_and_ground_slam() -> void:
+	print("  -- 11. 空中挥刀微悬停、空中下砸穿薄板冲击波与敌人白闪/预警 --")
+	var solids: Array[Rect2] = [Rect2(-100.0, 360.0, 800.0, 60.0)]
+	var player := await _make_stage(solids, Vector2(200.0, 343.0), 4)
+	Juice.reset()
+
+	# 1. 对照组：不挥刀时从 y=140 以初速 vy=200 下落 6 帧的距离
+	player.position = Vector2(200.0, 140.0)
+	player.velocity = Vector2(0.0, 200.0)
+	await _wait_physics(6)
+	var free_drop := player.position.y - 140.0
+
+	# 实验组：同样从 y=140 以初速 vy=200 下落时空中出刀，触发微悬停（限 MAX_AIR_STALLS 次）
+	player.reset_for_room(Vector2(200.0, 343.0), 0.0)
+	await _wait_physics(3)
+	player.face = Player.Face.DEFIANT
+	player.position = Vector2(200.0, 140.0)
+	player.velocity = Vector2(0.0, 200.0)
+	await _step()
+	var y_at_swing := player.position.y
+	Input.action_press("attack")
+	await _step()
+	Input.action_release("attack")
+	var stalled_first := player.is_air_stalling() and player.air_stalls_left() == Player.MAX_AIR_STALLS - 1 and player.velocity.y <= Player.AIR_STALL_MAX_FALL + 1.0
+	await _wait_physics(5)
+	var stall_drop := player.position.y - y_at_swing
+	_check(stalled_first and stall_drop < free_drop * 0.35, "空中挥刀触发微悬停，明显抑制下坠（悬停下落 %.1fpx << 自由下落 %.1fpx）" % [stall_drop, free_drop])
+
+	# 耗尽第 2 次微悬停后，同一次滞空的第 3 刀不再无限滞空
+	player._attack_cd = 0.0
+	player.state = Player.State.NORMAL
+	player.velocity.y = 180.0
+	player._start_light()
+	_check(player.air_stalls_left() == 0 and player.is_air_stalling(), "同次滞空第 2 刀消耗最后一次微悬停配额")
+	player._air_stall_t = 0.0
+	player._attack_cd = 0.0
+	player.state = Player.State.NORMAL
+	player.velocity.y = 190.0
+	player._start_light()
+	_check(not player.is_air_stalling() and player.velocity.y >= 180.0, "超出配额后第 3 刀不再触发悬停，杜绝无限滞空")
+	for _i in 45:
+		await _step()
+		if player.is_on_floor():
+			break
+	_check(player.is_on_floor() and player.air_stalls_left() == Player.MAX_AIR_STALLS, "落地后自动重置空中微悬停配额")
+
+	# 2. 空中下砸（Ground Slam）：穿透中间 layer 2 单向薄板、止于底部 layer 1 实心地面并爆发冲击波与方向震屏
+	var cam := GameCamera.new()
+	_stage.add_child(cam)
+	cam.make_current()
+	_add_platform(Rect2(130.0, 250.0, 180.0, 6.0))
+	var slam_enemy := _spawn_test_enemy(Vector2(234.0, 345.0), 80, false)
+	await _wait_physics(3)
+	Juice.reset()
+
+	player.position = Vector2(200.0, 170.0)
+	player.velocity = Vector2(0.0, 20.0)
+	await _step()
+	_check(not player.is_on_floor() and player.position.y < 230.0, "下砸前置：角色位于单向薄板（y=250）上方的空中")
+	var enemy_hp0 := slam_enemy.hp
+	Input.action_press("move_down")
+	Input.action_press("jump")
+	await _step()
+	var slam_started := player.is_ground_slamming() and player.velocity.y >= Player.GROUND_SLAM_SPEED - 1.0 and not player.get_collision_mask_value(Player.LAYER_ONEWAY_BIT)
+	Input.action_release("jump")
+	Input.action_release("move_down")
+	var passed_thin_platform := false
+	var landed_on_solid := false
+	var min_solid_overshoot := 0.0
+	for _i in 30:
+		await _step()
+		Juice.reset()
+		if player.position.y + Player.PLAYER_HALF_HEIGHT > 262.0:
+			passed_thin_platform = true
+		min_solid_overshoot = maxf(min_solid_overshoot, (player.position.y + Player.PLAYER_HALF_HEIGHT) - 360.0)
+		if not player.is_ground_slamming() and player.is_on_floor():
+			landed_on_solid = true
+			break
+	_check(slam_started, "空中按 S/↓+空格 立即进入高速垂直下砸并临时关闭 layer 2 碰撞")
+	_check(passed_thin_platform and landed_on_solid and _near(player.position.y, 360.0 - 17.0, 1.0) and min_solid_overshoot <= 1.0, "下砸直接穿透中间单向薄板，但稳稳停在 layer 1 实心地面绝不穿地")
+	_check(player.get_collision_mask_value(Player.LAYER_ONEWAY_BIT), "下砸落地后自动恢复 layer 2 单向薄板碰撞掩码")
+	_check(player.ground_slam_fx_active() and player.impact_particle_count() > 0, "下砸落地激发冲击波与地面尘土粒子")
+	_check(slam_enemy.hp < enemy_hp0 and slam_enemy._stagger_t > 0.1, "下砸落地冲击波对近身敌人造成轻微伤害与短暂硬直")
+	_check(_near(cam.last_shake_dir().y, 1.0, 0.05), "下砸落地触发垂直向下的方向性镜头震屏")
+
+	# 3. 敌人受击 2 帧纯白闪、微退/小怪硬直、头顶 `!` 闪光预警与轻重顿帧梯度
+	slam_enemy._stagger_t = 0.0
+	slam_enemy._hitstun_t = 0.0
+	slam_enemy._flash_t = 0.0
+	await _wait_physics(2)
+	Juice.reset()
+	cam.reset_shake()
+	var ex_before := slam_enemy.position.x
+	player.state = Player.State.NORMAL
+	player.face = Player.Face.DEFIANT
+	player.facing = 1
+	player.position = Vector2(slam_enemy.position.x - 24.0, 343.0)
+	player._attack_cd = 0.0
+	player._start_light()
+	player._scan_blade_light()
+	var light_stop := Juice.last_hitstop_duration()
+	var light_dir := cam.last_shake_dir()
+	Juice.reset()
+	var flash_f0 := slam_enemy.is_hit_flashing() and slam_enemy.hit_flash_frames_left() == 2
+	var hitstun_triggered := slam_enemy.is_hitstunned() and slam_enemy.velocity.x > 40.0
+	await _step()
+	var flash_f1 := slam_enemy.is_hit_flashing() and slam_enemy.hit_flash_frames_left() == 1
+	await _step()
+	var flash_f2 := not slam_enemy.is_hit_flashing() and slam_enemy.hit_flash_frames_left() == 0
+	_check(flash_f0 and flash_f1 and flash_f2, "敌人受击触发精确 2 帧纯白闪，第 3 帧准时熄灭")
+	_check(hitstun_triggered and slam_enemy.position.x > ex_before + 1.0, "普通小怪非蓄力受击产生明显受击微退与短硬直")
+
+	Juice.reset()
+	player.face = Player.Face.DEVOUT
+	player.state = Player.State.NORMAL
+	player._heavy_stage = 1
+	player.position = Vector2(slam_enemy.position.x - 32.0, 343.0)
+	player._do_axe_hit()
+	var heavy_stop := Juice.last_hitstop_duration()
+	Juice.reset()
+	_check(light_stop >= 0.024 and light_stop <= 0.036 and heavy_stop >= 0.07 and heavy_stop <= 0.115 and heavy_stop > light_stop * 2.0, "轻重打击顿帧梯度分明：轻击 %.3fs vs 重斧 %.3fs" % [light_stop, heavy_stop])
+	_check(light_dir.x > 0.8, "水平挥砍命中触发朝向挥击方向的方向性震屏")
+
+	# 头顶 `!` 闪光预警时机校验：长前摇起手初期不亮强闪，进入可格挡/弹刀前夕（<= PARRY_ALERT_WINDOW）准时亮起
+	slam_enemy._stagger_t = 0.0
+	slam_enemy._hitstun_t = 0.0
+	slam_enemy.moveset = "brute"
+	slam_enemy._configure_moveset()
+	slam_enemy._move_index = 0
+	slam_enemy._begin_next_move() # brute_cleave (windup = 0.86s)
+	var early_alert := slam_enemy.is_parry_alert_active()
+	slam_enemy._windup = DummyEnemy.PARRY_ALERT_WINDOW - 0.02
+	await _step()
+	var late_alert := slam_enemy.is_parry_alert_active()
+	_check(not early_alert and late_alert, "敌人长前摇初段低调蓄势，进入格挡/弹刀窗口前夕准时点亮头顶高对比度 `!` 闪光预警")
+
+
+# ───────────────────────── 实心台沿自动扒边翻越 ─────────────────────────
+
+func _test_ledge_mantle() -> void:
+	print("  -- 12. 实心台沿自动扒边翻越（防穿墙 / 不吸薄板 / 不干扰爬梯） --")
+	# 1. 真实一段满跳（净高约 59px，禁二段跳）跳向高 70px 的 layer 1 实心高台（脚部在顶点差台面约 11px，处于 10~14px 区间）→ 自动平滑翻越上台
+	var solids: Array[Rect2] = [
+		Rect2(-100.0, 320.0, 700.0, 60.0),
+		Rect2(220.0, 250.0, 140.0, 70.0),
+	]
+	var player := await _make_stage(solids, Vector2(182.0, 303.0), 4)
+	player._air_jumps_left = 0
+	Input.action_press("move_right")
+	Input.action_press("jump")
+	var saw_mantling := false
+	var finished_on_ledge := false
+	for _i in 42:
+		await _step()
+		player._air_jumps_left = 0
+		if player.is_mantling():
+			saw_mantling = true
+		if not player.is_mantling() and player.ledge_mantle_count() >= 1 and player.is_on_floor() and player.position.y < 240.0:
+			finished_on_ledge = true
+			break
+	Input.action_release("jump")
+	Input.action_release("move_right")
+	print("      [数据] 扒边翻越：高差 70px（单跳差 ~11px）saw=%s finished=%s count=%d pos=%s floor=%s" % [
+		str(saw_mantling), str(finished_on_ledge), player.ledge_mantle_count(), str(player.position), str(player.is_on_floor()),
+	])
+	_check(saw_mantling and finished_on_ledge and _near(player.position.y, 250.0 - 17.0, 1.0) and player.position.x > 226.0, "单跳差台面约 11px（10~14px 区间）时自动平滑扒边翻越上实心高台并站稳")
+
+	# 2. 台面上方存在低矮实心顶棚（净空仅 20px < 角色高 34px）→ 拒绝翻越，绝不穿墙卡死
+	var cramped_solids: Array[Rect2] = [
+		Rect2(-100.0, 320.0, 700.0, 60.0),
+		Rect2(220.0, 250.0, 140.0, 70.0),
+		Rect2(216.0, 214.0, 140.0, 16.0), # 顶棚底边 y=230，距台面 250 仅 20px 净空
+	]
+	player = await _make_stage(cramped_solids, Vector2(182.0, 303.0), 4)
+	player._air_jumps_left = 0
+	Input.action_press("move_right")
+	Input.action_press("jump")
+	for _i in 36:
+		await _step()
+		player._air_jumps_left = 0
+	Input.action_release("jump")
+	Input.action_release("move_right")
+	_check(player.ledge_mantle_count() == 0 and player.position.x < 220.0, "台面上方站立净空不足时绝不强行翻越或穿入顶棚")
+
+	# 3. 单向薄板（layer 2）侧边贴近时绝不误吸触发扒边
+	var thin_only_solids: Array[Rect2] = [Rect2(-100.0, 320.0, 700.0, 60.0)]
+	player = await _make_stage(thin_only_solids, Vector2(212.5, 262.0 - Player.PLAYER_HALF_HEIGHT), 0)
+	_add_platform(Rect2(220.0, 250.0, 140.0, 6.0))
+	player.velocity = Vector2(90.0, 15.0)
+	Input.action_press("move_right")
+	for _i in 10:
+		await _step()
+	Input.action_release("move_right")
+	_check(player.ledge_mantle_count() == 0, "贴近 layer 2 单向薄板侧沿时绝不误触发实心扒边吸附")
+
+	# 4. 攀爬熟铁梯经过实心台沿时不干扰爬梯状态
+	var ladder_solids: Array[Rect2] = [
+		Rect2(-100.0, 320.0, 700.0, 60.0),
+		Rect2(220.0, 240.0, 140.0, 80.0),
+	]
+	player = await _make_stage(ladder_solids, Vector2(208.0, 303.0), 4)
+	_add_platform(Rect2(190.0, 240.0, 30.0, 6.0))
+	_add_ladder(208.0, 240.0, 320.0, 18.0)
+	await _wait_physics(2)
+	Input.action_press("move_up")
+	await _wait_physics(4)
+	Input.action_press("move_right")
+	var hijacked_climb := false
+	for _i in 20:
+		await _step()
+		if player.is_mantling():
+			hijacked_climb = true
+	_release_inputs()
+	_check(not hijacked_climb and player.ledge_mantle_count() == 0, "爬梯状态下按方向键贴近实心台沿不会被扒边翻越劫持")

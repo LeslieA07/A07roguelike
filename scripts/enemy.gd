@@ -12,6 +12,11 @@ const STRIKE_WINDOW := 0.08
 const CLASH_DAMAGE := 4
 const RESUME_GRACE := 0.45
 const FALL_OUT_Y := 300.0
+const HIT_FLASH_FRAMES := 2
+const HIT_FLINCH_TIME := 0.14
+## 敌人前摇进入可格挡 / 可弹刀窗口前的高对比度 `!` 闪光预警提前量（对齐主角 0.18s 弹刀/完美格挡窗）。
+const PARRY_ALERT_WINDOW := 0.22
+const PARRY_ALERT_POP_TIME := 0.12
 
 # —— 破招数值 ——
 const BREAK_DURATION_NORMAL := 0.55
@@ -97,7 +102,13 @@ var _strike_t := 0.0
 var _strike_done := true
 var _strike_damage := 10
 var _stagger_t := 0.0
+var _hitstun_t := 0.0
 var _flash_t := 0.0
+var _hit_flash_frames := 0
+var _hit_flash_armed_frame := -1
+var _hit_recoil_x := 0.0
+var _parry_alert_pop_t := 0.0
+var _parry_alert_shown := false
 var _break_resist := 0
 var _break_reset_t := 0.0
 var _breakdown_t := 0.0
@@ -163,7 +174,18 @@ func _physics_process(delta: float) -> void:
 
     _attack_cd = maxf(_attack_cd - delta, 0.0)
     _stagger_t = maxf(_stagger_t - delta, 0.0)
-    _flash_t = maxf(_flash_t - delta, 0.0)
+    _hitstun_t = maxf(_hitstun_t - delta, 0.0)
+    _hit_recoil_x = move_toward(_hit_recoil_x, 0.0, 24.0 * delta)
+    _parry_alert_pop_t = maxf(_parry_alert_pop_t - delta, 0.0)
+    if _flash_t <= 0.0:
+        _hit_flash_frames = 0
+    elif _hit_flash_frames > 0:
+        if Engine.get_physics_frames() > _hit_flash_armed_frame:
+            _hit_flash_frames -= 1
+            if _hit_flash_frames <= 0:
+                _flash_t = 0.0
+    else:
+        _flash_t = maxf(_flash_t - delta, 0.0)
     if _break_reset_t > 0.0 and not is_boss:
         _break_reset_t = maxf(_break_reset_t - delta, 0.0)
         if _break_reset_t <= 0.0 and not dead:
@@ -205,6 +227,12 @@ func _physics_process(delta: float) -> void:
         queue_redraw()
         return
 
+    if _hitstun_t > 0.0:
+        velocity.x = move_toward(velocity.x, 0.0, 780.0 * delta)
+        move_and_slide()
+        queue_redraw()
+        return
+
     var to_player := 0.0
     var dy := 999.0
     var player_alive := is_instance_valid(_player) and not _player.is_dead()
@@ -232,6 +260,9 @@ func _physics_process(delta: float) -> void:
 
     if _windup >= 0.0:
         velocity.x = move_toward(velocity.x, 0.0, 1200.0 * delta)
+        if not _parry_alert_shown and _windup <= PARRY_ALERT_WINDOW:
+            _parry_alert_shown = true
+            _parry_alert_pop_t = PARRY_ALERT_POP_TIME
         _windup -= delta
         if _windup < 0.0:
             _resolve_windup(player_alive)
@@ -292,6 +323,8 @@ func _begin_next_move() -> void:
     _windup_cd_mult = float(move.get("cooldown_mult", 1.0))
     _strike_t = 0.0
     _strike_done = true
+    _parry_alert_shown = _windup <= PARRY_ALERT_WINDOW
+    _parry_alert_pop_t = PARRY_ALERT_POP_TIME if _parry_alert_shown else 0.0
     var pitch := 1.15 if _windup_kind == "shot" else 1.0
     if _break_tail > 0.0:
         pitch = 0.88 if _windup_kind == "melee" else 1.08
@@ -311,6 +344,8 @@ func _resolve_windup(player_alive: bool) -> void:
     _current_move = {}
     _windup_damage_mult = 1.0
     _windup_cd_mult = 1.0
+    _parry_alert_shown = false
+    _parry_alert_pop_t = 0.0
     _attack_cd = attack_cooldown * finished_cd_mult
     if was_tagged and not is_boss:
         # 精英完整打出一次可破招而未被打断：清空连破抗性。
@@ -368,6 +403,31 @@ func _cancel_attack() -> void:
     _windup_cd_mult = 1.0
     _strike_t = 0.0
     _strike_done = true
+    _parry_alert_shown = false
+    _parry_alert_pop_t = 0.0
+
+
+func _trigger_hit_flash() -> void:
+    _hit_flash_frames = HIT_FLASH_FRAMES
+    _hit_flash_armed_frame = Engine.get_physics_frames()
+    _flash_t = float(HIT_FLASH_FRAMES) / 60.0 + 0.001
+
+
+func is_hit_flashing() -> bool:
+    return _hit_flash_frames > 0 or _flash_t > 0.0
+
+
+func hit_flash_frames_left() -> int:
+    return _hit_flash_frames
+
+
+func is_hitstunned() -> bool:
+    return _hitstun_t > 0.0 or _stagger_t > 0.0
+
+
+func is_parry_alert_active() -> bool:
+    return not dead and not ai_frozen and _breakdown_t <= 0.0 and _stagger_t <= 0.0 \
+        and ((_windup >= 0.0 and _windup <= PARRY_ALERT_WINDOW) or is_striking())
 
 
 func set_ai_frozen(frozen: bool) -> void:
@@ -404,7 +464,7 @@ func on_clash(from_pos: Vector2) -> void:
         velocity.x = dir * 180.0
         if is_on_floor():
             velocity.y = -60.0
-    _flash_t = 0.1
+    _trigger_hit_flash()
     hp -= CLASH_DAMAGE
     if hp <= 0:
         _die(false, 0)
@@ -417,12 +477,21 @@ func take_damage(amount: int, dir: int, knockback: float, face: int) -> void:
         return
     _last_hit_face = face
     hp -= amount
-    _flash_t = 0.1
+    _trigger_hit_flash()
     GameState.add_offering(face, 1)
     if not ai_frozen:
-        velocity.x = dir * knockback
-        if is_on_floor():
-            velocity.y = -70.0
+        _hit_recoil_x = float(dir) * 2.5
+        if _windup < 0.0 and not is_striking():
+            var push := maxf(knockback, 96.0) if not is_boss else knockback * 0.55
+            velocity.x = float(dir) * push
+            if is_on_floor():
+                velocity.y = -72.0
+            if not elite and not is_boss and _breakdown_t <= 0.0:
+                _hitstun_t = maxf(_hitstun_t, HIT_FLINCH_TIME)
+                _attack_cd = maxf(_attack_cd, HIT_FLINCH_TIME + 0.04)
+        else:
+            # 出招前摇中受普通命中不打断蓄力（破招仅认金框重击），但保留可见微退反馈
+            velocity.x = float(dir) * (knockback * 0.55 if not is_boss else knockback * 0.25)
     if hp <= 0:
         _die(true, face)
         return
@@ -489,7 +558,9 @@ func take_break_hit(amount: int, dir: int, knockback: float, face: int, stage: i
     # 金框命中：普通伤害照常、只加普通命中的 1 祭品；破招本身不回灵媒、不额外给祭品。
     _last_hit_face = face
     hp -= amount
-    _flash_t = 0.1
+    _trigger_hit_flash()
+    if not ai_frozen:
+        _hit_recoil_x = float(dir) * 3.0
     GameState.add_offering(face, 1)
     if hp <= 0:
         _die(true, face)
@@ -603,10 +674,12 @@ func _draw() -> void:
     var tagged_windup := _windup > 0.0 and _break_tail > 0.0
     var broken := _breakdown_t > 0.0
     var reforming := is_reforming()
+    var hit_flashing := is_hit_flashing()
+    var rx := 0.0 if ai_frozen else roundf(_hit_recoil_x)
     var _gold_pulse := 0.5 + 0.5 * sin(_windup * 70.0)
     var _breakdown_pulse := 0.5 + 0.5 * sin(_breakdown_t * 42.0)
     var body := Color(0.38, 0.33, 0.48) if ranged else Color(0.36, 0.34, 0.33)
-    if _flash_t > 0.0:
+    if hit_flashing:
         body = Color(1.0, 1.0, 1.0)
     elif ai_frozen:
         body = Color(0.35, 0.54, 0.62) if ranged else Color(0.36, 0.52, 0.56)
@@ -627,25 +700,29 @@ func _draw() -> void:
             body = Color(0.55 + 0.20 * pulse, 0.35 + 0.30 * pulse, 0.78 + 0.15 * pulse)
         else:
             body = Color(0.85 + 0.15 * pulse, 0.22 + 0.55 * pulse, 0.18 + 0.35 * pulse)
-    elif _stagger_t > 0.0:
+    elif _stagger_t > 0.0 or _hitstun_t > 0.0:
         body = Color(0.50, 0.47, 0.42) if not ranged else Color(0.46, 0.42, 0.52)
-    draw_rect(Rect2(-6, -14, 12, 28), body)
-    draw_circle(Vector2(0, -18), 6.0, body.lightened(0.12))
+    draw_rect(Rect2(-6.0 + rx, -14.0, 12.0, 28.0), body)
+    draw_circle(Vector2(rx, -18.0), 6.0, Color.WHITE if hit_flashing else body.lightened(0.12))
     if ranged:
-        # 兜帽 + 法杖
+        # 兜帽 + 法杖（受击 2 帧纯白闪期间整副剪影纯白）
+        var hood_col := Color.WHITE if hit_flashing else body.darkened(0.22)
+        var staff_col := Color.WHITE if hit_flashing else Color(0.55, 0.45, 0.62)
+        var tip_col := Color.WHITE if hit_flashing else Color(0.88, 0.62, 0.90)
         draw_colored_polygon(PackedVector2Array([
-            Vector2(-7, -18), Vector2(0, -27), Vector2(7, -18),
-        ]), body.darkened(0.22))
-        draw_line(Vector2(facing * 9.0, -14.0), Vector2(facing * 9.0, 14.0), Color(0.55, 0.45, 0.62), 2.0)
-        draw_circle(Vector2(facing * 9.0, -15.0), 2.5, Color(0.88, 0.62, 0.90))
-    draw_rect(Rect2(facing * 2 - 3, -20, 2, 2), Color(1.0, 0.85, 0.4))
+            Vector2(-7.0 + rx, -18.0), Vector2(rx, -27.0), Vector2(7.0 + rx, -18.0),
+        ]), hood_col)
+        draw_line(Vector2(facing * 9.0 + rx, -14.0), Vector2(facing * 9.0 + rx, 14.0), staff_col, 2.0)
+        draw_circle(Vector2(facing * 9.0 + rx, -15.0), 2.5, tip_col)
+    if not hit_flashing:
+        draw_rect(Rect2(facing * 2 - 3 + rx, -20, 2, 2), Color(1.0, 0.85, 0.4))
     if elite:
-        var trim := Color(0.95, 0.76, 0.34, 0.92)
-        draw_rect(Rect2(-7, -15, 14, 30), Color(0.95, 0.76, 0.34, 0.50), false, 1.0)
-        draw_rect(Rect2(-8, -30, 16, 2), trim)
-        draw_rect(Rect2(-8, -33, 2, 3), trim)
-        draw_rect(Rect2(-1, -35, 2, 5), trim)
-        draw_rect(Rect2(6, -33, 2, 3), trim)
+        var trim := Color.WHITE if hit_flashing else Color(0.95, 0.76, 0.34, 0.92)
+        draw_rect(Rect2(-7.0 + rx, -15.0, 14.0, 30.0), Color.WHITE if hit_flashing else Color(0.95, 0.76, 0.34, 0.50), false, 1.0)
+        draw_rect(Rect2(-8.0 + rx, -30.0, 16.0, 2.0), trim)
+        draw_rect(Rect2(-8.0 + rx, -33.0, 2.0, 3.0), trim)
+        draw_rect(Rect2(-1.0 + rx, -35.0, 2.0, 5.0), trim)
+        draw_rect(Rect2(6.0 + rx, -33.0, 2.0, 3.0), trim)
 
     var gold := Color(1.0, 0.86, 0.30)
     if gold_open or broken:
@@ -660,8 +737,38 @@ func _draw() -> void:
             warn = gold
         elif tagged_windup:
             warn = Color(1.0, 0.68, 0.28, 0.9)
-        draw_rect(Rect2(-1.5, -46, 3.0, 7.0), warn)
-        draw_rect(Rect2(-1.5, -37, 3.0, 3.0), warn)
+        var parry_alert := is_parry_alert_active()
+        var bang_base_y := -58.0 if is_boss else -46.0
+        if gold_open:
+            bang_base_y -= 12.0
+        if parry_alert:
+            # 进入可格挡/可弹刀前夕：高对比度底衬 + 亮白/赤金脉冲 `!` + 十字闪芒，清晰对齐弹刀/格挡按下时机
+            var alert_pulse := 0.5 + 0.5 * sin(_windup * 95.0)
+            var pop_k := clampf(_parry_alert_pop_t / PARRY_ALERT_POP_TIME, 0.0, 1.0)
+            var rim_col := gold if gold_open else Color(1.0, 0.28, 0.20).lerp(Color(1.0, 0.96, 0.82), 0.45 + 0.55 * alert_pulse)
+            var glyph_col := Color(1.0, 1.0, 0.96) if (pop_k > 0.25 or alert_pulse > 0.45) else rim_col
+            var box_rect := Rect2(-5.0, bang_base_y - 11.0, 10.0, 15.0)
+            draw_rect(box_rect, Color(0.05, 0.04, 0.06, 0.90))
+            draw_rect(box_rect, rim_col, false, 1.0)
+            draw_rect(Rect2(-1.5, bang_base_y - 9.0, 3.0, 7.0), glyph_col)
+            draw_rect(Rect2(-1.5, bang_base_y - 0.5, 3.0, 2.5), glyph_col)
+            var star_center := Vector2(0.0, bang_base_y - 4.0)
+            var ray_outer := 8.0 + 6.0 * pop_k + 2.0 * alert_pulse
+            var ray_alpha := clampf(0.45 + 0.55 * maxf(pop_k, alert_pulse), 0.0, 1.0)
+            var ray_col := Color(1.0, 0.96, 0.84, ray_alpha) if not gold_open else Color(1.0, 0.92, 0.52, ray_alpha)
+            draw_line(star_center + Vector2(-ray_outer, 0.0), star_center + Vector2(-5.5, 0.0), ray_col, 1.5)
+            draw_line(star_center + Vector2(5.5, 0.0), star_center + Vector2(ray_outer, 0.0), ray_col, 1.5)
+            if pop_k > 0.05:
+                var diag := 5.0 + 4.0 * pop_k
+                draw_line(star_center + Vector2(-diag, -diag), star_center + Vector2(-3.0, -3.0), ray_col, 1.0)
+                draw_line(star_center + Vector2(3.0, -3.0), star_center + Vector2(diag, -diag), ray_col, 1.0)
+                draw_line(star_center + Vector2(-diag, diag), star_center + Vector2(-3.0, 3.0), ray_col, 1.0)
+                draw_line(star_center + Vector2(3.0, 3.0), star_center + Vector2(diag, diag), ray_col, 1.0)
+        else:
+            # 远早于弹刀窗的起手蓄势阶段：仅画低压暗框提示正在抬手，等闪光一亮即按格挡/弹刀
+            draw_rect(Rect2(-3.0, bang_base_y - 9.0, 6.0, 12.0), Color(0.05, 0.04, 0.06, 0.55))
+            draw_rect(Rect2(-1.0, bang_base_y - 8.0, 2.0, 6.0), Color(warn.r, warn.g, warn.b, 0.52))
+            draw_rect(Rect2(-1.0, bang_base_y, 2.0, 2.0), Color(warn.r, warn.g, warn.b, 0.52))
         if _windup_kind == "melee":
             # 攻击范围指示，给玩家格挡 / 拼刀 / 闪避 / 抢金框的读条
             var span := attack_range + 14.0
